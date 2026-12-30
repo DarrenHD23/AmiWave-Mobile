@@ -123,27 +123,128 @@ static int pending(void)
 
 static unsigned long dev_buf;       /* frames in the device's own buffer */
 
+/* ---- the sound out: our own queue, read by the device's callback ---------
+   Not SDL's queue: that can only be emptied at once, and cutting the
+   sound mid-wave clicks. Here a stop, a change of song or a seek fades the
+   next few milliseconds out and drops the rest; a start fades in; a pause
+   fades out before the device stops and in again after. */
+#define AQ (1 << 16)                /* frames, stereo 16-bit */
+#define FADE 384                    /* frames: 8 ms at 48 kHz */
+static short aq[AQ * 2];
+static unsigned long aq_r, aq_n;    /* read position, frames queued */
+static int cb_ramp = FADE;          /* the callback's fade in after a pause: FADE = none */
+static long cb_left = -1;           /* pausing: frames still to play, then hold (-1: play on) */
+static int dev_paused = 1;
+
+static void SDLCALL audio_cb(void *ud, Uint8 *out, int len)
+{
+    short *o = (short *)out;
+    int n = len / 4, i;
+    (void)ud;
+    for (i = 0; i < n; i++) {
+        if (aq_n && cb_left != 0) {
+            short a = aq[aq_r * 2], b = aq[aq_r * 2 + 1];
+            if (cb_ramp < FADE) { a = (short)(a * cb_ramp / FADE); b = (short)(b * cb_ramp / FADE); cb_ramp++; }
+            o[i * 2] = a; o[i * 2 + 1] = b;
+            aq_r = (aq_r + 1) & (AQ - 1);
+            aq_n--;
+            if (cb_left > 0) cb_left--;
+        } else o[i * 2] = o[i * 2 + 1] = 0;
+    }
+}
+
+static void aq_put(const short *pcm, unsigned long n)
+{
+    unsigned long i, w;
+    SDL_LockAudioDevice(dev);
+    if (n > AQ - aq_n) n = AQ - aq_n;
+    w = (aq_r + aq_n) & (AQ - 1);
+    for (i = 0; i < n; i++) {
+        aq[w * 2] = pcm[i * 2];
+        aq[w * 2 + 1] = pcm[i * 2 + 1];
+        w = (w + 1) & (AQ - 1);
+    }
+    aq_n += n;
+    SDL_UnlockAudioDevice(dev);
+}
+
+/* stop the sound without a click: the next FADE frames fade to nothing, the
+   rest goes */
+static void aq_clear(void)
+{
+    unsigned long i, k;
+    if (!dev) { aq_n = 0; return; }
+    SDL_LockAudioDevice(dev);
+    k = aq_n < FADE ? aq_n : FADE;
+    if (cb_left == 0) k = 0;                        /* paused, held: already silent */
+    cb_left = -1;
+    for (i = 0; i < k; i++) {
+        unsigned long p = (aq_r + i) & (AQ - 1);
+        int g = (int)(FADE - FADE * i / k);         /* down to 0 over what is left */
+        aq[p * 2] = (short)(aq[p * 2] * g / FADE);
+        aq[p * 2 + 1] = (short)(aq[p * 2 + 1] * g / FADE);
+    }
+    aq_n = k;
+    SDL_UnlockAudioDevice(dev);
+}
+
+/* pausing: fade the next frames out, let them play, then stop the device */
+static void dev_pause(int on)
+{
+    if (!dev || on == dev_paused) return;
+    if (on) {
+        unsigned long i, k;
+        SDL_LockAudioDevice(dev);
+        k = aq_n < FADE ? aq_n : FADE;
+        for (i = 0; i < k; i++) {
+            unsigned long p = (aq_r + i) & (AQ - 1);
+            int g = (int)(FADE - FADE * i / k);
+            aq[p * 2] = (short)(aq[p * 2] * g / FADE);
+            aq[p * 2 + 1] = (short)(aq[p * 2 + 1] * g / FADE);
+        }
+        /* the frames after those wait, silent until the fade in */
+        cb_left = (long)k;
+        SDL_UnlockAudioDevice(dev);
+        SDL_Delay((Uint32)(k * 1000 / (dev_rate ? dev_rate : 44100) + dev_buf * 1000 / (dev_rate ? dev_rate : 44100) + 5));
+        SDL_LockAudioDevice(dev);
+        cb_ramp = 0;                /* fade in on the way back */
+        SDL_UnlockAudioDevice(dev);
+        SDL_PauseAudioDevice(dev, 1);
+    } else {
+        SDL_LockAudioDevice(dev);
+        cb_left = -1;
+        SDL_UnlockAudioDevice(dev);
+        SDL_PauseAudioDevice(dev, 0);
+    }
+    dev_paused = on;
+}
+
 static int open_audio(unsigned long rate)
 {
     SDL_AudioSpec want, have;
     if (dev && rate == dev_rate) return 1;
-    if (dev) { SDL_CloseAudioDevice(dev); dev = 0; }
+    if (dev) { aq_clear(); SDL_Delay(15); SDL_CloseAudioDevice(dev); dev = 0; }
+    aq_n = 0;
     memset(&want, 0, sizeof(want));
     want.freq = (int)rate;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
     want.samples = 1024;            /* short: the visualiser stays close to what is heard */
+    want.callback = audio_cb;
     dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
     if (!dev) return 0;
     dev_buf = have.samples;
     dev_rate = rate;
-    SDL_PauseAudioDevice(dev, paused);
+    dev_paused = 1;
+    cb_ramp = FADE;
+    cb_left = -1;
+    if (!paused) { SDL_PauseAudioDevice(dev, 0); dev_paused = 0; }
     return 1;
 }
 
 static unsigned long queued_frames(void)
 {
-    return dev ? SDL_GetQueuedAudioSize(dev) / 4 : 0;
+    return dev ? aq_n : 0;
 }
 
 static short clip16(mad_fixed_t s)
@@ -196,7 +297,7 @@ static int play_one(const char *url)
     mad_stream_init(&ms);
     mad_frame_init(&mf);
     mad_synth_init(&msy);
-    if (dev) SDL_ClearQueuedAudio(dev);
+    if (dev) aq_clear();
     frames_base = vis_written;
 
     for (;;) {
@@ -204,12 +305,12 @@ static int play_one(const char *url)
         unsigned long t0;
         if (pending()) { result = 0; break; }
         if (paused) {
-            if (dev) SDL_PauseAudioDevice(dev, 1);
+            dev_pause(1);
             SDL_Delay(20);
             if (src.is_net && dsrc_buffered(&src) > 200 * 1024) { /* a long pause on the radio: it goes on */ }
             continue;
         }
-        if (dev) SDL_PauseAudioDevice(dev, 0);
+        dev_pause(0);
         if (seek_req >= 0) {
             long pm = seek_req;
             seek_req = -1;
@@ -218,7 +319,7 @@ static int play_one(const char *url)
                 mad_stream_init(&ms); mad_frame_init(&mf); mad_synth_init(&msy);
                 remain = 0;
                 eof = 0;
-                if (dev) SDL_ClearQueuedAudio(dev);
+                if (dev) aq_clear();
                 base_ms = (unsigned long)((unsigned long long)src.mi.duration_ms * (unsigned long)pm / 100000);
                 ramp = 0;
                 frames_base = vis_written;
@@ -294,7 +395,7 @@ static int play_one(const char *url)
             vis_written += n;
             SDL_UnlockMutex(lk);
         }
-        SDL_QueueAudio(dev, pcm, n * 4);
+        aq_put(pcm, n);
         {   /* AW_DUMP=file: a copy of what is played, for testing */
             static FILE *dump;
             static int tried;
@@ -353,12 +454,12 @@ static int thread_main(void *ud)
         SDL_UnlockMutex(lk);
         if (c == C_QUIT) break;
         if (c == C_STOP) {
-            if (dev) SDL_ClearQueuedAudio(dev);
+            if (dev) aq_clear();
             set_state(PS_STOPPED, NULL);
             continue;
         }
         r = play_one(url);
-        if (dev && pending()) SDL_ClearQueuedAudio(dev);
+        if (dev && pending()) aq_clear();
         SDL_LockMutex(lk);
         if (r == 1) { st.state = PS_STOPPED; st.finished = 1; st.seq++; }
         else if (r == 0 && cmd == C_NONE) { st.state = PS_STOPPED; st.seq++; }
