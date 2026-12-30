@@ -87,6 +87,20 @@ int mp3_info(struct Mp3Info *mi, const unsigned char *buf, long len, unsigned lo
     return 1;
 }
 
+/* the same in 1/100000 of the length, fine enough for a 15 s skip */
+unsigned long mp3_seek_offset_fine(const struct Mp3Info *mi, long p)
+{
+    if (p <= 0) return 0;
+    if (p >= 100000) p = 99999;
+    if (mi->has_toc) {
+        long a = p / 1000, f = p % 1000;
+        unsigned long fa = mi->toc[a], fb = a < 99 ? mi->toc[a + 1] : 256;
+        unsigned long long t = (unsigned long long)fa * 1000 + (unsigned long long)(fb - fa) * (unsigned long)f;   /* /256000 */
+        return (unsigned long)(t * mi->bytes / 256000);
+    }
+    return mi->first + (unsigned long)((unsigned long long)(mi->bytes - mi->first) * (unsigned long)p / 100000);
+}
+
 unsigned long mp3_seek_offset(const struct Mp3Info *mi, int pm)
 {
     unsigned long off;

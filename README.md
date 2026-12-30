@@ -32,6 +32,12 @@ The tab bar at the bottom has five screens:
 - **Podcasts**: search Apple's podcast directory; tap a show for its
   episodes, tap one to play it. Star a show to keep it under Your podcasts
   (the list you see with no search), star an episode for the favourites.
+  ⋯ on an episode downloads it (into AmiWave's own folder): then it plays
+  from the phone, offline, and you can skip around in it.
+- **Skip 15 s**: for anything that can seek (MP3s, downloaded episodes),
+  back 15 s and forward 15 s buttons sit above previous and next.
+- **Recent searches**: each search box (playlist, radio, podcasts) lists
+  your last searches to tap again; Clear empties the list.
 - **Cover art**: the Player shows the cover of what's playing: the MP3's
   own picture, a podcast's show picture, or for a radio station (and MP3s
   without one) the cover Apple's directory has for the artist and song

@@ -25,6 +25,7 @@ struct Mp3Info {
 int mp3_info(struct Mp3Info *mi, const unsigned char *buf, long len, unsigned long total);
 
 /* byte offset (from the audio start) for a position of permille/1000 */
+unsigned long mp3_seek_offset_fine(const struct Mp3Info *mi, long p100k);
 unsigned long mp3_seek_offset(const struct Mp3Info *mi, int permille);
 
 #endif

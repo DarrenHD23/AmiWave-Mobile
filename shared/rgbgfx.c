@@ -9,10 +9,11 @@
 /* ---- pixels ------------------------------------------------------- */
 
 /* the clip (the whole buffer when none is set) */
-#define XL(b) ((b)->cx1 ? (b)->cx0 : 0)
-#define YT(b) ((b)->cx1 ? (b)->cy0 : 0)
-#define XR(b) ((b)->cx1 ? (b)->cx1 - 1 : (b)->w - 1)
-#define YB(b) ((b)->cx1 ? (b)->cy1 - 1 : (b)->h - 1)
+/* the clip, never past the picture itself */
+#define XL(b) ((b)->cx1 && (b)->cx0 > 0 ? (b)->cx0 : 0)
+#define YT(b) ((b)->cx1 && (b)->cy0 > 0 ? (b)->cy0 : 0)
+#define XR(b) ((b)->cx1 && (b)->cx1 < (b)->w ? (b)->cx1 - 1 : (b)->w - 1)
+#define YB(b) ((b)->cx1 && (b)->cy1 < (b)->h ? (b)->cy1 - 1 : (b)->h - 1)
 
 /* d blended towards the colour (whose parts times a1 are crb, cag: see
    BLENDC) by a1/256: red and blue, then alpha and green, two at a time in

@@ -73,7 +73,9 @@ static struct {
     int lx, ly, lw, lh;         /* the list window */
 } app;
 
-static struct PlList pl, favs, pods;     /* pods: the podcasts starred (feed, name) */
+static void recent_load(void);
+static struct PlList pl, favs, pods;
+static struct PlList dls;                /* podcast downloads: the episode's address, the file */     /* pods: the podcasts starred (feed, name) */
 
 static void pl_add(struct PlList *l, const char *loc, const char *name)
 {
@@ -266,6 +268,8 @@ static void prefs_load(void)
     list_load(&pl, "playlist.m3u");
     list_load(&favs, "favourites.m3u");
     list_load(&pods, "podcasts.m3u");
+    list_load(&dls, "downloads.m3u");
+    recent_load();
     if (app.cur >= pl.n) app.cur = pl.n - 1;
 }
 
@@ -591,11 +595,15 @@ static void fill_scr(uint32_t c)
 
 /* ---- playing --------------------------------------------------------------- */
 
+static const char *dl_local(const char *url);
+
 static void play_index(int i)
 {
+    const char *local;
     if (i < 0 || i >= pl.n) return;
     app.cur = i;
-    player_play(pl.it[i].loc);
+    local = dl_local(pl.it[i].loc);         /* a podcast episode downloaded: the file */
+    player_play(local ? local : pl.it[i].loc);
     hq_force_full = 1;
 }
 
@@ -694,6 +702,61 @@ static int te_kind;
 static char te_text[512];
 static char te_prompt[64];
 
+/* the last searches of each kind (0 the playlist, 1 radio, 2 podcasts),
+   newest first, kept in searches.txt as "kind<tab>text" (Latin-1) */
+#define NRECENT 8
+static char recent[3][NRECENT][128];
+
+static int recent_kind(int te) { return te == TE_FILTER ? 0 : te == TE_SEARCH ? 1 : te == TE_PODCAST ? 2 : -1; }
+
+static void recent_save(void)
+{
+    char path[1200], line[160];
+    SDL_RWops *f;
+    int k, i;
+    path_in(path, sizeof(path), aw_pref_dir(), "searches.txt");
+    f = SDL_RWFromFile(path, "wb");
+    if (!f) return;
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < NRECENT; i++)
+            if (recent[k][i][0]) {
+                char u[400];
+                aw_latin1_to_utf8(u, recent[k][i], sizeof(u));
+                snprintf(line, sizeof(line), "%d\t%.150s\n", k, u);
+                SDL_RWwrite(f, line, 1, strlen(line));
+            }
+    SDL_RWclose(f);
+}
+
+static void recent_load(void)
+{
+    char path[1200], *b, *p;
+    int n[3] = { 0, 0, 0 };
+    path_in(path, sizeof(path), aw_pref_dir(), "searches.txt");
+    b = read_all(path, NULL);
+    if (!b) return;
+    for (p = strtok(b, "\r\n"); p; p = strtok(NULL, "\r\n")) {
+        int k = p[0] - '0';
+        if (k < 0 || k > 2 || p[1] != '\t' || n[k] >= NRECENT) continue;
+        aw_utf8_to_latin1(recent[k][n[k]++], (const unsigned char *)p + 2, (long)strlen(p + 2), sizeof(recent[0][0]));
+    }
+    free(b);
+}
+
+static void recent_add(int kind, const char *l1)
+{
+    int i, j;
+    char t[128];
+    if (kind < 0 || !l1[0]) return;
+    aw_strlcpy(t, l1, sizeof(t));
+    aw_trim(t);
+    if (!t[0]) return;
+    for (i = 0; i < NRECENT - 1 && aw_strnicmp(recent[kind][i], t, 128); i++) ;
+    for (j = i; j > 0; j--) aw_strlcpy(recent[kind][j], recent[kind][j - 1], sizeof(recent[0][0]));
+    aw_strlcpy(recent[kind][0], t, sizeof(recent[0][0]));
+    recent_save();
+}
+
 static void text_entry(int kind, const char *prompt)
 {
     te_kind = kind;
@@ -711,6 +774,11 @@ static void text_done(int ok)
     if (!ok) return;
     if (kind == TE_FILTER && !te_text[0]) { filter[0] = 0; return; }
     if (!te_text[0]) return;
+    {
+        char l1[300];
+        aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
+        recent_add(recent_kind(kind), l1);
+    }
     if (kind == TE_URL) {
         char u[600];
         if (aw_strnicmp(te_text, "http", 4)) snprintf(u, sizeof(u), "http://%s", te_text);
@@ -861,6 +929,96 @@ static void fav_star(const char *loc, const char *name)
     if (k >= 0) { pl_remove(&favs, k); set_note("Removed from the favourites"); }
     else { pl_add(&favs, loc, name); set_note("Added to the favourites"); }
     list_save(&favs, "favourites.m3u");
+}
+
+/* ---- podcast downloads: one at a time, in a thread, into Podcasts/ ----------- */
+
+#include <sys/stat.h>
+#define DLQ 24
+static struct { char url[512], path[1200], name[AW_STR]; } dlq[DLQ];
+static int dlq_n;
+static SDL_Thread *dl_th;
+static volatile int dl_done, dl_pct, dl_stop, dl_result;
+
+static const char *dl_local(const char *url)
+{
+    int k = pl_find(&dls, url);
+    if (k < 0) return NULL;
+    {   /* still there? */
+        SDL_RWops *f = SDL_RWFromFile(dls.it[k].name, "rb");
+        if (!f) return NULL;
+        SDL_RWclose(f);
+    }
+    return dls.it[k].name;
+}
+
+static int dl_queued(const char *url)        /* -1 not, 0 now, 1.. waiting */
+{
+    int i;
+    for (i = 0; i < dlq_n; i++) if (!strcmp(dlq[i].url, url)) return i;
+    return -1;
+}
+
+static int dl_thread(void *ud)
+{
+    (void)ud;
+    dl_result = aw_http_download(dlq[0].url, dlq[0].path, &dl_pct, &dl_stop);
+    dl_done = 1;
+    return 0;
+}
+
+static void dl_next(void)
+{
+    if (dl_th || !dlq_n) return;
+    dl_pct = 0;
+    dl_done = 0;
+    dl_stop = 0;
+    dl_th = SDL_CreateThread(dl_thread, "AmiWave download", NULL);
+}
+
+static void dl_add(const char *url, const char *name)
+{
+    char dir[1200], file[200];
+    int i, o = 0;
+    if (dl_local(url) || dl_queued(url) >= 0 || dlq_n >= DLQ) return;
+    snprintf(dir, sizeof(dir), "%sPodcasts", aw_pref_dir());
+    mkdir(dir, 0755);
+    for (i = 0; name[i] && o < 120; i++) {      /* a safe file name from "Show - Episode" */
+        unsigned char c = (unsigned char)name[i];
+        file[o++] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ? (char)c : '_';
+    }
+    file[o] = 0;
+    aw_strlcpy(dlq[dlq_n].url, url, sizeof(dlq[0].url));
+    snprintf(dlq[dlq_n].path, sizeof(dlq[0].path), "%s/%s_%u.mp3", dir, file, (unsigned)(SDL_GetTicks() & 0xFFFF));
+    aw_strlcpy(dlq[dlq_n].name, name, sizeof(dlq[0].name));
+    dlq_n++;
+    set_note(dlq_n > 1 ? "Waiting to download" : "Downloading...");
+    dl_next();
+}
+
+static void dl_delete(const char *url)
+{
+    int k = pl_find(&dls, url);
+    if (k < 0) return;
+    remove(dls.it[k].name);
+    pl_remove(&dls, k);
+    list_save(&dls, "downloads.m3u");
+    set_note("Download deleted");
+}
+
+static void dl_poll(void)
+{
+    if (!dl_th || !dl_done) return;
+    SDL_WaitThread(dl_th, NULL);
+    dl_th = NULL;
+    if (dl_result == 0) {
+        pl_add(&dls, dlq[0].url, dlq[0].path);
+        list_save(&dls, "downloads.m3u");
+        set_note("Downloaded: you can skip around in it now");
+    } else if (!dl_stop) set_note("The download didn't work");
+    memmove(dlq, dlq + 1, sizeof(dlq[0]) * (size_t)(dlq_n - 1));
+    dlq_n--;
+    dl_next();
 }
 
 /* ---- cover art: for what's playing, in a thread ----------------------------
@@ -1402,7 +1560,14 @@ static int brush(int x, int y)
     return ((a * (256 - f) + b * f) >> 8) + fine - 47;
 }
 
+static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int tint, int lit);
 static void metal_box(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int tint)
+{
+    metal_box_lit(x0, y0, x1, y1, rad, tint_c, tint, 256);
+}
+
+/* lit: 256 bright steel, less for darker metal */
+static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int tint, int lit)
 {
     int x, y, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1, h = y1 - y0, rim = DP(2) > 1 ? DP(2) : 1;
     int tr = (int)(tint_c >> 16 & 255), tg = (int)(tint_c >> 8 & 255), tb = (int)(tint_c & 255);
@@ -1431,7 +1596,7 @@ static void metal_box(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int
             cov = (int)((0.5f - d) * 256);
             if (cov <= 0) continue;
             if (cov > 256) cov = 256;
-            l = base + brush(x, y) * 9 / 20;
+            l = (base + brush(x, y) * 9 / 20) * lit >> 8;
             if (in < rim) l += t < 0.5f ? 46 : -58;             /* the rim: lit on top, shaded below */
             else if (in < rim * 2) l += t < 0.5f ? 16 : -20;
             if (l < 0) l = 0;
@@ -1481,7 +1646,7 @@ static void tri(int x0, int y0, int x1, int y1, int x2, int y2, rgb_t c)
 }
 
 enum { IC_PLAY, IC_PAUSE, IC_STOP, IC_PREV, IC_NEXT, IC_SHUF, IC_REP, IC_STAR, IC_STAR_O, IC_VOL, IC_PLUS,
-       IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X };
+       IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X, IC_BACK15, IC_FWD15, IC_DOWN };
 
 /* an icon about s pixels across, centred on cx, cy */
 static void icon(int kind, int cx, int cy, int s, rgb_t c)
@@ -1516,6 +1681,29 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
         line(cx + h * 8 / 10, cy + h * 4 / 10, cx + h * 8 / 10, cy - h * 1 / 10, t, c);
         tri(cx + h, cy - h * 4 / 10, cx + h * 4 / 10, cy - h * 8 / 10, cx + h * 4 / 10, cy, c);
         tri(cx - h, cy + h * 4 / 10, cx - h * 4 / 10, cy, cx - h * 4 / 10, cy + h * 8 / 10, c);
+        break;
+    case IC_BACK15: case IC_FWD15: {   /* a round arrow and "15" in it */
+        int k, dir = kind == IC_FWD15 ? 1 : -1, r = h * 85 / 100, px = 0, py = 0;
+        for (k = 0; k <= 14; k++) {     /* from the top, round 300 degrees */
+            float an = -1.5708f - dir * (0.35f + k * 5.2f / 14);
+            int qx = cx + (int)(cosf(an) * r), qy = cy + (int)(sinf(an) * r);
+            if (k) line(px, py, qx, qy, t, c);
+            px = qx; py = qy;
+        }
+        {   /* the arrowhead at the start, pointing round */
+            int ax = cx + (int)(cosf(-1.5708f - dir * 0.35f) * r), ay = cy + (int)(sinf(-1.5708f - dir * 0.35f) * r);
+            tri(ax + dir * h * 5 / 10, ay, ax - dir * h * 2 / 10, ay - h * 4 / 10, ax - dir * h * 2 / 10, ay + h * 4 / 10, c);
+        }
+        {
+            struct RFont *f = font(1, (int)(s * 0.36f / S + 0.5f));
+            if (f) rf_text(&R, f, cx - rf_width(f, "15") / 2, cy - rf_height(f) / 2 + rf_ascent(f) + h / 10, "15", W, c, 255);
+        }
+        break;
+    }
+    case IC_DOWN:                       /* an arrow down onto a line */
+        line(cx, cy - h * 8 / 10, cx, cy + h * 3 / 10, t, c);
+        tri(cx - h * 5 / 10, cy, cx + h * 5 / 10, cy, cx, cy + h * 5 / 10, c);
+        line(cx - h * 7 / 10, cy + h * 8 / 10, cx + h * 7 / 10, cy + h * 8 / 10, t, c);
         break;
     case IC_STAR: case IC_STAR_O: {
         int p[20], i;
@@ -1594,10 +1782,10 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 /* ---- what can be touched ---------------------------------------------------- */
 
 enum {
-    H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG,
+    H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
     H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
-    H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL
+    H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
 struct Hit { int x0, y0, x1, y1, id, arg, drag; };
 static struct Hit hits[400];
@@ -1628,7 +1816,7 @@ static struct SheetItem sitems[72];
 static int nsitems;
 static char sheet_title[160];
 enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
-       A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR };
+       A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL };
 
 static void sadd(const char *label, int act, int check)
 {
@@ -1675,6 +1863,10 @@ static void sheet_open(int kind, int arg)
         if (mtab != 0) sadd("Add to the playlist", A_TO_PL, -1);
         sadd(fav ? "Remove from the favourites" : "Add to the favourites", fav ? A_FAV_REM : A_FAV_ADD, -1);
         if (mtab == 0) sadd("Remove from the playlist", A_PL_REM, -1);
+        if (mtab == 3 && pod_view) {
+            if (dl_local(row_loc(arg))) sadd("Delete the download", A_DL_DEL, -1);
+            else if (dl_queued(row_loc(arg)) < 0) sadd("Download (to listen offline, and skip around)", A_DL, -1);
+        } else if (pl_find(&dls, row_loc(arg)) >= 0) sadd("Delete the download", A_DL_DEL, -1);
     } else if (kind == SH_SKIN) {
         int i;
         aw_strlcpy(sheet_title, "Winamp skin", sizeof(sheet_title));
@@ -1711,6 +1903,8 @@ static void sheet_act(int act)
     sheet = SH_NONE;
     switch (act) {
     case A_PLAY: list_play(k); break;
+    case A_DL: { char u[512], n[AW_STR]; aw_strlcpy(u, row_loc(k), sizeof(u)); aw_strlcpy(n, row_name(k), sizeof(n)); dl_add(u, n); break; }
+    case A_DL_DEL: { char u[512]; aw_strlcpy(u, row_loc(k), sizeof(u)); dl_delete(u); break; }
     case A_TO_PL:
         if (pl_find(&pl, row_loc(k)) < 0) { pl_add(&pl, row_loc(k), row_name(k)); list_save(&pl, "playlist.m3u"); }
         set_note("Added to the playlist");
@@ -2050,7 +2244,15 @@ static void draw_vis(int style, int x, int y, int w, int h)
 {
     const struct Theme *t = &themes[app.theme];
     int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+    /* its own box, inside any clip already set (a list scrolled part way) */
     R.cx0 = x; R.cy0 = y; R.cx1 = x + w; R.cy1 = y + h;
+    if (ox1) {
+        if (R.cx0 < ox0) R.cx0 = ox0;
+        if (R.cy0 < oy0) R.cy0 = oy0;
+        if (R.cx1 > ox1) R.cx1 = ox1;
+        if (R.cy1 > oy1) R.cy1 = oy1;
+    }
+    if (R.cx1 <= R.cx0 || R.cy1 <= R.cy0) { R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1; return; }
     if (style == W_BEAT) draw_beat(x, y, w, h);
     else if (style == W_INTERVAL) draw_interval(x, y, w, h);
     else if (style == W_ENERGY) draw_energy(x, y, w, h);
@@ -2098,14 +2300,22 @@ static void draw_tabbar(void)
     static const char *const names[5] = { "Player", "Music", "Radio", "Visuals", "Settings" };
     static const int icons[5] = { IC_PLAY, IC_LIST, IC_RADIO, IC_BARS, IC_GEAR };
     int i, y0 = H - tabbar_h(), tw = (W - 2 * inset_side - DP(12)) / 5;
-    box(0, y0, W, H, 0, mixc(C_BG, 0xFFFFFF, 10), 255);
-    box(0, y0, W, y0 + 1, 0, C_LINE, 255);
+    if (app.metal) {    /* a brushed steel bar, darker than the buttons, tinted a little */
+        metal_box_lit(0, y0, W, H, 0, C_ACC, 30, 120);
+        box(0, y0, W, y0 + 1, 0, RGB(0xD8, 0xD8, 0xE0), 160);
+    } else {
+        box(0, y0, W, H, 0, mixc(C_BG, 0xFFFFFF, 10), 255);
+        box(0, y0, W, y0 + 1, 0, C_LINE, 255);
+    }
     for (i = 0; i < 5; i++) {
         int on = (i == 0 && screen == SCR_PLAYER) || (i == 1 && screen == SCR_MUSIC && mtab != 1) ||
                  (i == 2 && screen == SCR_MUSIC && mtab == 1) || (i == 3 && screen == SCR_VIS) || (i == 4 && screen == SCR_SETTINGS);
         int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw;
         rgb_t c = on ? C_ACC : C_DIM;
-        if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
+        if (app.metal) {    /* the one shown: a bright tinted plate, dark ink */
+            c = on ? METAL_INK : RGB(0xE4, 0xE2, 0xEC);
+            if (on) metal_box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), C_ACC, 170);
+        } else if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
         icon(icons[i], (x0 + x1) / 2, y0 + DP(23), DP(22), c);
         text_c(x0, x1, y0 + DP(45), names[i], 1, 11, c);
         hit_add(x0, y0, x1, H, H_TAB, i, 0);
@@ -2146,6 +2356,13 @@ static void slider(int x0, int x1, int cy, int pm, rgb_t c, int thick, int knob,
     hit_add(x0 - DP(12), cy - DP(22), x1 + DP(12), cy + DP(22), id, 0, 1);
 }
 
+/* skipping 15 s: for what can seek (files, downloaded podcasts) */
+static int skip_ok(void)
+{
+    return ps.seekable && ps.duration_ms > 20000 && (ps.state == PS_PLAYING || ps.state == PS_PAUSED);
+}
+#define SKIP_ROOM (skip_ok() ? DP(56) : 0)
+
 /* the round transport buttons: previous, play/pause, next, with shuffle
    and repeat at the sides; across x0..x1, centred on cy */
 static void transport(int x0, int x1, int cy, int big)
@@ -2164,6 +2381,15 @@ static void transport(int x0, int x1, int cy, int big)
     button_disc(nx, cy, rs, C_SURF2, C_ACC, 46);
     icon(IC_NEXT, nx, cy, DP(big * 3 / 10), app.metal ? METAL_INK : C_TEXT);
     hit_add(nx - rs, cy - rs, nx + rs, cy + rs, H_NEXT, 0, 0);
+    if (skip_ok()) {    /* back and forward 15 s, above previous and next */
+        int sr = DP(20), sy = cy - rs - DP(12) - sr;
+        button_disc(px, sy, sr, C_SURF2, C_ACC, 46);
+        icon(IC_BACK15, px, sy, DP(26), app.metal ? METAL_INK : C_TEXT);
+        hit_add(px - sr - DP(6), sy - sr - DP(6), px + sr + DP(6), sy + sr + DP(4), H_SKIPB, 0, 0);
+        button_disc(nx, sy, sr, C_SURF2, C_ACC, 46);
+        icon(IC_FWD15, nx, sy, DP(26), app.metal ? METAL_INK : C_TEXT);
+        hit_add(nx - sr - DP(6), sy - sr - DP(6), nx + sr + DP(6), sy + sr + DP(4), H_SKIPF, 0, 0);
+    }
     {
         int sx = (x0 + px - rs) / 2, rx = (x1 + nx + rs) / 2, r = DP(22);
         icon(IC_SHUF, sx, cy, DP(24), app.shuffle ? C_ACC : C_DIM);
@@ -2272,7 +2498,7 @@ static void draw_player(void)
         if (art_img) art_toggle(x1, y + DP(14));
         y += DP(40);
         /* what's under the visualiser needs about 300 dp: it gets the rest */
-        vh = bottom - y - DP(330);
+        vh = bottom - y - DP(330) - SKIP_ROOM;
         if (vh > W) vh = W;
         if (vh < DP(150)) vh = DP(150);
         if (cover) {
@@ -2290,6 +2516,7 @@ static void draw_player(void)
         y += DP(26);
         draw_player_info(x0, x1, &y);
         draw_seek(x0, x1, &y);
+        y += SKIP_ROOM;
         transport(x0 - DP(8), x1 + DP(8), y + DP(44), 84);
         y += DP(102);
         draw_volume(x0, x1, y + DP(16));
@@ -2311,6 +2538,7 @@ static void draw_player(void)
         x0 = mid + DP(10);
         draw_player_info(x0, x1, &ry);
         draw_seek(x0, x1, &ry);
+        ry += SKIP_ROOM;
         transport(x0, x1, ry + DP(34), 70);
         ry += DP(80);
         draw_volume(x0, x1, ry + DP(10));
@@ -2462,7 +2690,7 @@ static void draw_music(void)
     {
         int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, n = list_count(), row = 0;
         int more = !(pods_mode && !pod_view);           /* shows open on a tap: no ... */
-        int tx = pad + DP(96), tw = W - pad - tx - (more ? DP(44) : DP(8));
+        int tx = pad + DP(46), tw = W - pad - tx - (more ? DP(40) : DP(22));
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
@@ -2478,13 +2706,14 @@ static void draw_music(void)
             hy1 = ry + rowh < ly1 ? ry + rowh : ly1;
             cur = app.cur >= 0 && app.cur < pl.n && !strcmp(row_loc(k), pl.it[app.cur].loc);
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 26), 255);
-            /* the star, first: one tap and it's a favourite */
-            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + DP(18), ry + rowh / 2, DP(24), RGB(0xFF, 0xD1, 0x66));
-            hit_add(pad - DP(8), hy0, pad + DP(38), hy1, H_ROWSTAR, k, 0);
+            /* a small coloured square, and the star under it: one tap and
+               it's a favourite */
             if (mtab == 0) sprintf(mark, "%d", k + 1);
             else strcpy(mark, mtab == 1 ? "R" : mtab == 3 ? (pod_view ? "\xbb" : "P") : "\xa4");
-            box(pad + DP(40), ry + DP(10), pad + DP(84), ry + DP(54), DP(10), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
-            text_c(pad + DP(40), pad + DP(84), ry + DP(32), mark, 1, 14, C_BG);
+            box(pad + DP(4), ry + DP(7), pad + DP(32), ry + DP(29), DP(6), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
+            text_c(pad + DP(4), pad + DP(32), ry + DP(18), mark, 1, k + 1 >= 100 && mtab == 0 ? 9 : 11, C_BG);
+            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + DP(18), ry + DP(45), DP(20), RGB(0xFF, 0xD1, 0x66));
+            hit_add(pad - DP(8), ry + DP(31) > hy0 ? ry + DP(31) : hy0, pad + DP(44), hy1, H_ROWSTAR, k, 0);
             nm = row_name(k);
             sub[0] = 0;
             if (mtab == 1) {
@@ -2492,6 +2721,11 @@ static void draw_music(void)
                 else aw_strlcpy(sub, stations[k].country, sizeof(sub));
             } else if (pods_mode && !pod_view) {
                 aw_strlcpy(sub, pod_listing_starred() ? "Your podcast" : pod_shows[k].author, sizeof(sub));
+            } else if (pods_mode && (dl_local(pod_eps[k].url) || dl_queued(pod_eps[k].url) >= 0)) {
+                int q = dl_queued(pod_eps[k].url);
+                if (q == 0) snprintf(sub, sizeof(sub), "Downloading %d%%", dl_pct);
+                else if (q > 0) aw_strlcpy(sub, "Waiting to download", sizeof(sub));
+                else snprintf(sub, sizeof(sub), "Downloaded \xb7 %s", pod_eps[k].date);
             } else if (pods_mode) {
                 const struct Episode *e = &pod_eps[k];
                 if (e->secs >= 3600) snprintf(sub, sizeof(sub), "%s%s%ld h %02ld min", e->date, e->date[0] ? " \xb7 " : "", e->secs / 3600, e->secs / 60 % 60);
@@ -2514,12 +2748,14 @@ static void draw_music(void)
                 text(tx, ry + DP(35), sub, 0, 13, C_DIM, tw);
             }
             if (more) {
-                icon(IC_DOTS, W - pad - DP(18), ry + rowh / 2, DP(18), C_DIM);
-                hit_add(W - pad - DP(44), hy0, W, hy1, H_ROWMORE, k, 0);
-                hit_add(pad + DP(38), hy0, W - pad - DP(44), hy1, H_ROW, k, 0);
+                icon(IC_DOTS, W - pad - DP(14), ry + rowh / 2, DP(18), C_DIM);
+                hit_add(W - pad - DP(40), hy0, W, hy1, H_ROWMORE, k, 0);
+                hit_add(pad + DP(44), hy0, W - pad - DP(40), hy1, H_ROW, k, 0);
+                hit_add(pad - DP(8), hy0, pad + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             } else {
-                icon(IC_CHEV, W - pad - DP(14), ry + rowh / 2, DP(14), C_DIM);
-                hit_add(pad + DP(38), hy0, W, hy1, H_ROW, k, 0);
+                icon(IC_CHEV, W - pad - DP(10), ry + rowh / 2, DP(14), C_DIM);
+                hit_add(pad + DP(44), hy0, W, hy1, H_ROW, k, 0);
+                hit_add(pad - DP(8), hy0, pad + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             }
         }
         total = row * rowh;
@@ -2729,6 +2965,27 @@ static void draw_text_entry(void)
     box(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), DP(22), C_ACC, 255);
     text_c(x1 - DP(12) - bw, x1 - DP(12), y0 + DP(138), "OK", 1, 15, C_ONACC);
     hit_add(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), H_TE_OK, 0, 0);
+    {   /* the recent searches of this kind, to tap */
+        int k = recent_kind(te_kind), n = 0, i, ry = y0 + h + DP(10);
+        if (k >= 0) for (i = 0; i < NRECENT; i++) if (recent[k][i][0]) n++;
+        if (n) {
+            int rh = DP(46), bottom = ry + DP(40) + n * rh;
+            if (bottom > H - DP(8)) n = (H - DP(8) - ry - DP(40)) / rh;
+            if (n > 0) {
+                box(x0, ry, x1, ry + DP(40) + n * rh + DP(6), DP(18), C_SURF, 255);
+                text(x0 + DP(16), ry + DP(12), "Recent searches", 1, 13, C_DIM, 0);
+                text(x1 - DP(16) - textw("Clear", 1, 13), ry + DP(12), "Clear", 1, 13, C_ACC, 0);
+                hit_add(x1 - DP(80), ry, x1, ry + DP(40), H_RECENT_CLEAR, k, 0);
+                for (i = 0; i < n; i++) {
+                    int yy = ry + DP(40) + i * rh;
+                    if (i) box(x0 + DP(16), yy, x1 - DP(16), yy + 1, 0, C_LINE, 255);
+                    icon(IC_SEARCH, x0 + DP(28), yy + rh / 2, DP(16), C_DIM);
+                    text(x0 + DP(48), yy + DP(13), recent[k][i], 0, 16, C_TEXT, x1 - x0 - DP(64));
+                    hit_add(x0, yy, x1, yy + rh, H_RECENT, i, 0);
+                }
+            }
+        }
+    }
     {
         SDL_Rect r;
         r.x = (int)(x0 / px_scale); r.y = (int)(y0 / px_scale); r.w = (int)((x1 - x0) / px_scale); r.h = (int)(h / px_scale);
@@ -2788,6 +3045,8 @@ static void tap(const struct Hit *h, int x, int y)
         else set_style(app.mode + 1);
         break;
     case H_ARTTOG: app.show_art = !app.show_art; break;
+    case H_SKIPB: player_seek_ms((long)ps.elapsed_ms - 15000, ps.duration_ms); break;
+    case H_SKIPF: player_seek_ms((long)ps.elapsed_ms + 15000, ps.duration_ms); break;
     case H_SEG:
         if (mtab == 3 && h->arg == 3 && pod_view) pod_view = 0;     /* tapped again: back to the shows */
         mtab = h->arg;
@@ -2837,6 +3096,18 @@ static void tap(const struct Hit *h, int x, int y)
     case H_SHEETROW: sheet_act(sitems[h->arg].act); break;
     case H_SHEETBG: sheet = SH_NONE; break;
     case H_TE_OK: text_done(1); break;
+    case H_RECENT: {
+        int k = recent_kind(te_kind);
+        if (k >= 0 && recent[k][h->arg][0]) {
+            aw_latin1_to_utf8(te_text, recent[k][h->arg], sizeof(te_text));
+            text_done(1);
+        }
+        break;
+    }
+    case H_RECENT_CLEAR:
+        memset(recent[h->arg], 0, sizeof(recent[0]));
+        recent_save();
+        break;
     case H_TE_CANCEL: text_done(0); break;
     case H_SKIN: {
         int sx, sy;
@@ -3036,6 +3307,7 @@ int main(int argc, char **argv)
     set_colours();
     layout();
     if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver();
+    aw_net_init();
     player_init();
     player_volume(app.volume);
     eq_send();
@@ -3109,12 +3381,15 @@ int main(int argc, char **argv)
                 radio_poll();
                 pod_poll();
                 art_poll();
+                dl_poll();
                 scroll_fling();
                 render_frame();
             }
         }
     }
     prefs_save();
+    dl_stop = 1;                    /* a download under way stops */
+    if (dl_th) SDL_WaitThread(dl_th, NULL);
     player_quit();
     SDL_Quit();
     return 0;

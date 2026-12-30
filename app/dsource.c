@@ -30,7 +30,10 @@ static void set_ca(CURL *h)
     if (!ca[0]) snprintf(ca, sizeof(ca), "%scacert.pem", aw_base_dir());
     curl_easy_setopt(h, CURLOPT_CAINFO, ca);
 #else
-    (void)h;
+    {   /* (tests: a CA bundle for a curl built without one) */
+        const char *ca = getenv("AW_CAINFO");
+        if (ca) curl_easy_setopt(h, CURLOPT_CAINFO, ca);
+    }
 #endif
 }
 
@@ -158,7 +161,9 @@ static int file_open(struct DSource *s, const char *path)
         }
     }
     SDL_RWseek(s->f, s->audio_start, RW_SEEK_SET);
-    if (!s->title[0]) {
+    /* no ID3 title: the file's name, but not for Android's content:// links,
+       whose last part is a number (the list keeps its real name) */
+    if (!s->title[0] && strncmp(path, "content://", 10)) {
         const char *n = aw_display_name(path);
         if (aw_looks_utf8((const unsigned char *)n, (long)strlen(n)))
             aw_utf8_to_latin1(s->title, (const unsigned char *)n, (long)strlen(n), sizeof(s->title));
@@ -478,6 +483,13 @@ static int net_thread(void *ud)
 
 static int curl_ready;
 
+/* once, at the start, before any thread uses the network (curl_global_init
+   isn't safe to call from two threads at once) */
+void aw_net_init(void)
+{
+    if (!curl_ready) { curl_global_init(CURL_GLOBAL_DEFAULT); curl_ready = 1; }
+}
+
 int dsrc_open(struct DSource *s, const char *location, volatile int *abort_flag)
 {
     memset(s, 0, sizeof(*s));
@@ -533,11 +545,11 @@ long dsrc_read(struct DSource *s, unsigned char *buf, long len, volatile int *ab
     return n;
 }
 
-int dsrc_seek(struct DSource *s, int permille)
+int dsrc_seek(struct DSource *s, long p100k)
 {
     long off;
     if (s->is_net || !s->seekable) return -1;
-    off = s->audio_start + (long)mp3_seek_offset(&s->mi, permille);
+    off = s->audio_start + (long)mp3_seek_offset_fine(&s->mi, p100k);
     return SDL_RWseek(s->f, off, RW_SEEK_SET) < 0 ? -1 : 0;
 }
 
@@ -610,4 +622,62 @@ char *aw_http_get(const char *url, long *len)
     if (r != CURLE_OK || code >= 400) { free(m.p); return NULL; }
     if (len) *len = m.n;
     return m.p;
+}
+
+/* ---- a whole file to disk (podcast downloads) -------------------------------- */
+
+struct Dl { SDL_RWops *f; volatile int *progress; volatile int *stop; };
+
+static size_t dl_put(char *buf, size_t sz, size_t n, void *ud)
+{
+    struct Dl *d = ud;
+    if (d->stop && *d->stop) return 0;
+    return SDL_RWwrite(d->f, buf, sz, n) == n ? sz * n : 0;
+}
+
+static int dl_progress(void *ud, curl_off_t total, curl_off_t now, curl_off_t ut, curl_off_t un)
+{
+    struct Dl *d = ud;
+    (void)ut; (void)un;
+    if (d->progress && total > 0) *d->progress = (int)(now * 100 / total);
+    return d->stop && *d->stop ? 1 : 0;
+}
+
+/* url to path (through path.part); progress 0..100; 0 when it's all there */
+int aw_http_download(const char *url, const char *path, volatile int *progress, volatile int *stop)
+{
+    char part[1300];
+    struct Dl d;
+    CURL *h;
+    CURLcode r;
+    long code = 0;
+    if (!curl_ready) { curl_global_init(CURL_GLOBAL_DEFAULT); curl_ready = 1; }
+    snprintf(part, sizeof(part), "%s.part", path);
+    d.f = SDL_RWFromFile(part, "wb");
+    d.progress = progress;
+    d.stop = stop;
+    if (!d.f) return -1;
+    h = curl_easy_init();
+    if (!h) { SDL_RWclose(d.f); remove(part); return -1; }
+    curl_easy_setopt(h, CURLOPT_URL, url);
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "AmiWave/" AW_VERSION);
+    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, dl_put);
+    curl_easy_setopt(h, CURLOPT_WRITEDATA, &d);
+    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, dl_progress);
+    curl_easy_setopt(h, CURLOPT_XFERINFODATA, &d);
+    set_ca(h);
+    r = curl_easy_perform(h);
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_cleanup(h);
+    SDL_RWclose(d.f);
+    if (r != CURLE_OK || code >= 400) { remove(part); return -1; }
+    remove(path);
+    if (rename(part, path)) { remove(part); return -1; }
+    return 0;
 }

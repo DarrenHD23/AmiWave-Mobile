@@ -13,12 +13,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev libcurl4-openssl-dev xvfb ffmpeg jq python3-numpy
-      - name: Build the preview
-        run: make -j4
+      - name: Build the preview (system curl, OpenSSL)
+        run: make -j4 && cp amiwave-preview preview-openssl
+      - name: Build the preview with mbedTLS curl, as on the phones
+        run: |
+          mkdir -p /tmp/src && cd /tmp/src
+          git clone -q --depth 1 -b v3.6.2 --recurse-submodules https://github.com/Mbed-TLS/mbedtls.git mbedtls-3.6.2
+          git clone -q --depth 1 -b curl-8_11_1 https://github.com/curl/curl.git curl-8.11.1
+          cd $GITHUB_WORKSPACE
+          sh tools/build-curl.sh /tmp/src /tmp/mb > /dev/null
+          make clean
+          C_INCLUDE_PATH=/tmp/mb/include make -j4 LIBS="$(sdl2-config --libs) /tmp/mb/lib/libcurl.a /tmp/mb/lib/libmbedtls.a /tmp/mb/lib/libmbedx509.a /tmp/mb/lib/libmbedcrypto.a -lm -lpthread"
+          cp amiwave-preview preview-mbedtls
       - name: Play podcasts
         run: |
           set +e
-          for term in "the daily" "radiolab" "stuff you should know" "the retro hour"; do
+          for term in "the daily" "the retro hour" "universe today"; do
             q=$(echo "$term" | sed 's/ /+/g')
             feed=$(curl -s "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=1&term=$q" | jq -r '.results[0].feedUrl')
             url=$(curl -sL "$feed" | grep -o '<enclosure[^>]*>' | head -1 | grep -o 'url="[^"]*"' | head -1 | sed 's/^url="//; s/"$//; s/&amp;/\&/g')
@@ -30,10 +40,12 @@ jobs:
             rate=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels,bit_rate -of csv=p=0 "$url")
             echo "ffprobe: $rate"
             r=$(echo "$rate" | cut -d, -f1)
-            rm -f d.raw ref.raw
-            SDL_AUDIODRIVER=dummy AW_DUMP=d.raw AW_W=540 AW_H=1080 timeout 40 xvfb-run -a ./amiwave-preview "$url" > log.txt 2>&1
-            tail -5 log.txt
             ffmpeg -v error -t 40 -i "$url" -f s16le -ac 2 -ar "$r" ref.raw
+            for exe in preview-openssl preview-mbedtls; do
+            echo "--- $exe"
+            rm -f d.raw
+            AW_CAINFO=/etc/ssl/certs/ca-certificates.crt SDL_AUDIODRIVER=dummy AW_DUMP=d.raw AW_W=540 AW_H=1080 timeout 40 xvfb-run -a ./$exe "$url" > log.txt 2>&1
+            tail -3 log.txt
             ls -la d.raw ref.raw
             python3 - <<'EOF'
           import numpy as np
@@ -61,4 +73,6 @@ jobs:
               per.append(10 * np.log10(max(np.dot(aa, aa), 1) / max(np.dot(ee, ee), 1)))
           print('per second:', ' '.join('%.0f' % x for x in per))
           EOF
+            done
+            rm -f ref.raw
           done

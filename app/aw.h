@@ -67,11 +67,13 @@ struct DSource {
 int  dsrc_open(struct DSource *s, const char *location, volatile int *abort_flag);
 /* >0 bytes, 0 end, -1 error, -2 interrupted */
 long dsrc_read(struct DSource *s, unsigned char *buf, long len, volatile int *abort_flag);
-int  dsrc_seek(struct DSource *s, int permille);
+int  dsrc_seek(struct DSource *s, long p100k);
 long dsrc_buffered(struct DSource *s);
 void dsrc_close(struct DSource *s);
 /* a whole http(s) body into memory (radio directory); malloc'ed, or NULL */
+void  aw_net_init(void);
 char *aw_http_get(const char *url, long *len);
+int   aw_http_download(const char *url, const char *path, volatile int *progress, volatile int *stop);
 
 /* ---- the player (dplayer.c) -------------------------------------------- */
 
@@ -97,6 +99,7 @@ void player_play(const char *location);
 void player_stop(void);
 void player_pause(int on);
 void player_seek(int permille);
+void player_seek_ms(long ms, unsigned long duration_ms);
 void player_volume(int v);      /* 0..64 */
 /* equaliser: on, -12..12 dB for 10 bands, preamp */
 void player_eq(int on, const signed char *bands, int pre);

@@ -22,7 +22,8 @@ static SDL_cond *cv;
 static int cmd = C_NONE;
 static char cmd_url[1024];
 static volatile int abort_flag;     /* a new command: stop waiting */
-static volatile int paused, seek_req = -1, volume = 48;
+static volatile int paused, volume = 48;
+static volatile long seek_req = -1;     /* in 1/100000 of the length */
 static struct DPlayerState st;
 
 static SDL_AudioDeviceID dev;
@@ -168,6 +169,7 @@ static int play_one(const char *url)
     short *pcm = malloc(1152 * 2 * sizeof(short));
     unsigned long base_ms = 0, frames_base = 0, t_dec = 0, t_win = SDL_GetTicks(), audio_ms = 0;
     int eof = 0, result = 0, started = 0, r;
+    int ramp = 0;                   /* a fade in over the first 10 ms (start, seek): no click */
     long remain = 0;
 
     if (!in || !pcm) { free(in); free(pcm); set_state(PS_ERROR, "Out of memory"); return -1; }
@@ -209,7 +211,7 @@ static int play_one(const char *url)
         }
         if (dev) SDL_PauseAudioDevice(dev, 0);
         if (seek_req >= 0) {
-            int pm = seek_req;
+            long pm = seek_req;
             seek_req = -1;
             if (src.seekable && dsrc_seek(&src, pm) == 0) {
                 mad_frame_finish(&mf); mad_stream_finish(&ms); mad_synth_finish(&msy);
@@ -217,7 +219,8 @@ static int play_one(const char *url)
                 remain = 0;
                 eof = 0;
                 if (dev) SDL_ClearQueuedAudio(dev);
-                base_ms = src.mi.duration_ms * (unsigned long)pm / 1000;
+                base_ms = (unsigned long)((unsigned long long)src.mi.duration_ms * (unsigned long)pm / 100000);
+                ramp = 0;
                 frames_base = vis_written;
             }
         }
@@ -275,6 +278,7 @@ static int play_one(const char *url)
             SDL_LockMutex(lk);
             for (i = 0; i < n; i++) {
                 short a = clip16(l[i]), b = clip16(rr[i]);
+                if (ramp < 512) { a = (short)(a * ramp / 512); b = (short)(b * ramp / 512); ramp++; }
                 visr[(vis_written + i) % VIS_RING] = (short)(((int)a + b) / 2);
                 pcm[i * 2] = (short)(a * vol / 64);
                 pcm[i * 2 + 1] = (short)(b * vol / 64);
@@ -396,7 +400,16 @@ void player_pause(int on)
     st.seq++;
     SDL_UnlockMutex(lk);
 }
-void player_seek(int permille) { seek_req = permille < 0 ? 0 : permille > 1000 ? 1000 : permille; }
+void player_seek(int permille) { seek_req = permille < 0 ? 0 : permille > 1000 ? 100000 : permille * 100L; }
+
+/* to a time, ms (skipping 15 s): needs the length */
+void player_seek_ms(long ms, unsigned long duration_ms)
+{
+    if (!duration_ms) return;
+    if (ms < 0) ms = 0;
+    if ((unsigned long)ms >= duration_ms) ms = (long)duration_ms - 500;
+    seek_req = (long)((unsigned long long)ms * 100000 / duration_ms);
+}
 void player_volume(int v) { volume = v < 0 ? 0 : v > 64 ? 64 : v; }
 
 void player_eq(int on, const signed char *bands, int pre)
