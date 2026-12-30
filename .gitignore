@@ -1,0 +1,4 @@
+build/
+amiwave-preview
+ios/build/
+android/app/jni/deps/*/
