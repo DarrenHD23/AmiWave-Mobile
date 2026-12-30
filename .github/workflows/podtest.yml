@@ -1,0 +1,64 @@
+name: podcast playback test
+
+# Plays a few real podcast episodes through AmiWave's own player (the Linux
+# preview, with AW_DUMP) and compares what it played with ffmpeg's decoding
+# of the same file. Run by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  podtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev libcurl4-openssl-dev xvfb ffmpeg jq python3-numpy
+      - name: Build the preview
+        run: make -j4
+      - name: Play podcasts
+        run: |
+          set +e
+          for term in "the daily" "radiolab" "stuff you should know" "the retro hour"; do
+            q=$(echo "$term" | sed 's/ /+/g')
+            feed=$(curl -s "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=1&term=$q" | jq -r '.results[0].feedUrl')
+            url=$(curl -sL "$feed" | grep -o '<enclosure[^>]*>' | head -1 | grep -o 'url="[^"]*"' | head -1 | sed 's/^url="//; s/"$//; s/&amp;/\&/g')
+            echo "=== $term"
+            echo "feed: $feed"
+            echo "episode: $url"
+            [ -n "$url" ] || continue
+            curl -sIL "$url" | grep -i '^HTTP\|^content-type\|^content-length\|^icy\|^location\|^content-encoding\|^transfer-encoding'
+            rate=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels,bit_rate -of csv=p=0 "$url")
+            echo "ffprobe: $rate"
+            r=$(echo "$rate" | cut -d, -f1)
+            rm -f d.raw ref.raw
+            SDL_AUDIODRIVER=dummy AW_DUMP=d.raw AW_W=540 AW_H=1080 timeout 40 xvfb-run -a ./amiwave-preview "$url" > log.txt 2>&1
+            tail -5 log.txt
+            ffmpeg -v error -t 40 -i "$url" -f s16le -ac 2 -ar "$r" ref.raw
+            ls -la d.raw ref.raw
+            python3 - <<'EOF'
+          import numpy as np
+          d = np.fromfile('d.raw', dtype='<i2').astype(np.float64)
+          r = np.fromfile('ref.raw', dtype='<i2').astype(np.float64)
+          if len(d) < 20000 or len(r) < 20000:
+              print('too little audio', len(d), len(r)); raise SystemExit
+          d = d[0::2]; r = r[0::2]
+          # find the offset of the player's output in the reference (first 30 s)
+          seg = d[44100:44100 + 16384]
+          best, off = -1, 0
+          win = r[:44100 * 30]
+          c = np.correlate(win, seg, mode='valid')
+          off = int(np.argmax(c));
+          n = min(len(d) - 44100, len(r) - off) - 1000
+          a = d[44100:44100 + n]; b = r[off:off + n]
+          scale = np.dot(a, b) / max(np.dot(b, b), 1)
+          err = a - scale * b
+          snr = 10 * np.log10(max(np.dot(a, a), 1) / max(np.dot(err, err), 1))
+          print('offset', off, 'samples compared', n, 'gain %.3f' % scale, 'SNR %.1f dB' % snr)
+          # where it goes bad: SNR per second
+          per = []
+          for i in range(0, n - 44100, 44100):
+              aa = a[i:i + 44100]; ee = err[i:i + 44100]
+              per.append(10 * np.log10(max(np.dot(aa, aa), 1) / max(np.dot(ee, ee), 1)))
+          print('per second:', ' '.join('%.0f' % x for x in per))
+          EOF
+          done
