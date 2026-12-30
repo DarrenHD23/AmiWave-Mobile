@@ -17,23 +17,34 @@ every change:
 
 ## Using it
 
-- **Menu**: hold a finger still on the screen for half a second (Android's
-  back button opens it too).
-- **Playlist, radio stations, favourites**: a panel under the player when
-  the phone is upright, beside it when sideways. The note button shows and
-  hides it.
-- **Adding music**: on Android, *Add the music on this device* adds every MP3
-  in Android's music library (allow "Music and audio" when asked). On
-  iPhone/iPad, copy MP3s into AmiWave's folder in the Files app first.
-- The LED visualisers and the 18 others, four colour themes, the equaliser,
-  favourites, the radio-browser.info directory, Shoutcast/Icecast song
-  titles, and Winamp 2.x skins (six built in).
+The tab bar at the bottom has five screens:
+
+- **Player**: the visualiser (swipe it or tap it for the next style), the
+  song, a seek bar, big shuffle / previous / play / next / repeat buttons,
+  the volume and a star for the favourites. Sideways, the visualiser sits on
+  the left and the controls on the right.
+- **Music**: Playlist, Radio and Favourites, with a search box. Tap a row to
+  play it, or ⋯ for more (add to the favourites, remove). *Add* puts in
+  music or a stream address. A mini player sits above the tab bar.
+- **Radio**: the same screen on the Radio tab; search the radio-browser.info
+  directory of 40,000 stations.
+- **Visuals**: every style as a live preview; tap one to use it.
+- **Settings**: colours, the equaliser and its presets, shuffle, repeat,
+  moving titles, keep the screen on, Winamp skin, stream address, About.
+
+With a Winamp skin chosen, the Player shows the skin, scaled to the screen,
+with big touch buttons under it. Android's back button closes a sheet, goes
+back to the Player, then leaves AmiWave playing in the background.
+
+**Adding music**: on Android, *Add the music on this device* adds every MP3
+in Android's music library (allow "Music and audio" when asked). On
+iPhone/iPad, copy MP3s into AmiWave's folder in the Files app first.
 
 ## The code
 
 | Folder | What |
 |--------|------|
-| `app/` | The app: window, touch, menus, lists (`dmain.c`), player (`dplayer.c`), files and streams (`dsource.c`, libcurl), radio directory (`dradio.c`), Android's music library (`dandroid.c`) |
+| `app/` | The app: touch screens, tab bar, sheets, lists (`amain.c`), player (`dplayer.c`), files and streams (`dsource.c`, libcurl), radio directory (`dradio.c`), Android's music library (`dandroid.c`) |
 | `shared/` | Drawing, visualisers, skins and MP3 info, copied from AmiWave's `src/` (the same code as on the Amiga, desktop and phones at the split) |
 | `libmad/` | The MP3 decoder |
 | `android/` | The Android project: what is laid over SDL2's `android-project` |

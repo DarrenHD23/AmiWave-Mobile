@@ -28,6 +28,21 @@ int aw_android_has_audio_permission(void)
     return ok;
 }
 
+/* the back button on the player: to the home screen, still playing */
+void aw_android_background(void)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    if (!c) return;
+    m = (*env)->GetStaticMethodID(env, c, "goBack", "()V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
 /* each MP3 Android knows of: add(uri, name) */
 int aw_android_list_audio(void (*add)(const char *uri, const char *name))
 {

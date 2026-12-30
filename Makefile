@@ -10,7 +10,7 @@ MADFLAGS = -O2 -w -DHAVE_CONFIG_H -DFPM_64BIT -DOPT_ACCURACY -Ilibmad
 LIBS    = $(shell sdl2-config --libs) $(shell curl-config --libs 2>/dev/null || echo -lcurl) -lm
 EXE     = amiwave-preview
 
-APP    = dmain.c dplayer.c dsource.c dradio.c dtext.c dfiles.c
+APP    = amain.c dplayer.c dsource.c dradio.c dtext.c dfiles.c
 SHARED = hqrender.c rgbgfx.c viz.c vis.c skin.c skinwin.c inflate.c fontdata.c mp3info.c
 MAD    = bit.c fixed.c frame.c huffman.c layer12.c layer3.c stream.c synth.c timer.c version.c
 OBJ    = $(APP:%.c=$(B)/%.o) $(SHARED:%.c=$(B)/s_%.o) $(MAD:%.c=$(B)/mad_%.o)

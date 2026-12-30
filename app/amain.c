@@ -1,0 +1,2334 @@
+/*
+ * AmiWave Mobile: the app. A touch interface (four screens under a tab
+ * bar, sheets for choices), the Winamp skins (skinwin.c), the playlist,
+ * the radio directory, favourites and the settings.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "aw.h"
+#include "rgbgfx.h"
+#include "vis.h"
+#include "viz.h"
+#include "skin.h"
+#include "skinwin.h"
+#include "fontdata.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(AW_FAKE_MOBILE)
+#define AW_MOBILE 1
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define AW_IOS 1
+#endif
+
+/* native file dialogs (dfiles.c / dmac.m): calls add() for each chosen file */
+int aw_choose_files(void (*add)(const char *utf8_path));
+
+/* ---- themes and equaliser presets (as src/main.c, src/mhi.c) ---------- */
+
+struct Theme { const char *name; unsigned char grad[5][3]; unsigned char peak[3]; unsigned char bg[3][3]; };
+static const struct Theme themes[] = {
+    { "Sunset", { {0x4c,0xd4,0xea}, {0x55,0x78,0xea}, {0x96,0x4e,0xe2}, {0xdc,0x4a,0xcc}, {0xff,0x48,0x98} },
+      {0xff,0xdc,0xcc}, { {0x0c,0x0e,0x1c}, {0x2c,0x12,0x2c}, {0x9a,0x2c,0x22} } },
+    { "Ocean", { {0xb0,0xff,0xec}, {0x30,0xd8,0xd0}, {0x18,0x98,0xd8}, {0x18,0x58,0xc8}, {0x28,0x2c,0xa8} },
+      {0xff,0xff,0xff}, { {0x04,0x0a,0x18}, {0x06,0x1c,0x30}, {0x0c,0x40,0x5c} } },
+    { "Fire", { {0xff,0xf4,0x80}, {0xff,0xc0,0x30}, {0xff,0x78,0x18}, {0xe0,0x30,0x20}, {0x90,0x10,0x30} },
+      {0xff,0xff,0xe0}, { {0x10,0x06,0x06}, {0x28,0x0c,0x08}, {0x5a,0x1c,0x0a} } },
+    { "Amiga", { {0xff,0xff,0xff}, {0xff,0xaa,0x22}, {0xff,0x88,0x00}, {0x33,0x77,0xcc}, {0x00,0x55,0xaa} },
+      {0xff,0xff,0xff}, { {0x00,0x0c,0x22}, {0x00,0x22,0x55}, {0x00,0x44,0x88} } },
+};
+#define NTHEMES 4
+
+#define NEQ 6
+static const signed char eq_preset[NEQ][10] = {
+    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 6, 5, 4, 2, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 2, 4, 5, 6 },
+    { 6, 4, 2, 0, -1, -1, 0, 2, 4, 5 }, { -2, -2, -1, 0, 2, 3, 3, 2, 0, -1 }, { 4, 3, 1, -1, -2, -1, 1, 3, 4, 4 },
+};
+static const char *const eq_name[NEQ] = { "Flat", "Bass boost", "Treble boost", "Loudness", "Vocal", "Rock" };
+
+/* app.mode: the visualiser, 0 AmiWave's LED wall, 1..18 the others (viz.c) */
+
+/* ---- the app's settings and lists --------------------------------------- */
+
+struct PlItem { char loc[1024]; char name[AW_STR]; };
+struct PlList { struct PlItem *it; int n, cap; };
+
+static struct {
+    int theme, mode, visoff, volume, shuffle, repeat, title_move;
+    char skin[256];
+    int skin_half, skin_eq, skin_pl, skin_smooth;
+    int eq_on, eq_p;
+    signed char eq_band[10];
+    int eq_pre;
+    int cur, keep_on;
+    int x, y, w, h;
+    int lx, ly, lw, lh;         /* the list window */
+} app;
+
+static struct PlList pl, favs;
+
+static void pl_add(struct PlList *l, const char *loc, const char *name)
+{
+    if (l->n == l->cap) {
+        int c = l->cap ? l->cap * 2 : 64;
+        struct PlItem *p = realloc(l->it, (size_t)c * sizeof(*p));
+        if (!p) return;
+        l->it = p;
+        l->cap = c;
+    }
+    aw_strlcpy(l->it[l->n].loc, loc, sizeof(l->it[0].loc));
+    if (name && name[0]) aw_strlcpy(l->it[l->n].name, name, sizeof(l->it[0].name));
+    else {
+        const char *d = aw_display_name(loc);
+        if (aw_looks_utf8((const unsigned char *)d, (long)strlen(d)))
+            aw_utf8_to_latin1(l->it[l->n].name, (const unsigned char *)d, (long)strlen(d), sizeof(l->it[0].name));
+        else aw_strlcpy(l->it[l->n].name, d, sizeof(l->it[0].name));
+    }
+    l->n++;
+}
+
+static void pl_remove(struct PlList *l, int i)
+{
+    if (i < 0 || i >= l->n) return;
+    memmove(l->it + i, l->it + i + 1, (size_t)(l->n - i - 1) * sizeof(*l->it));
+    l->n--;
+}
+
+static int pl_find(const struct PlList *l, const char *loc)
+{
+    int i;
+    for (i = 0; i < l->n; i++) if (!strcmp(l->it[i].loc, loc)) return i;
+    return -1;
+}
+
+/* ---- files ------------------------------------------------------------- */
+
+static char pref_dir[1024], base_dir[1024];
+
+const char *aw_pref_dir(void)
+{
+    if (!pref_dir[0]) {
+        char *p = SDL_GetPrefPath("AmiWave", "AmiWave");
+        aw_strlcpy(pref_dir, p ? p : "", sizeof(pref_dir));
+        SDL_free(p);
+    }
+    return pref_dir;
+}
+
+const char *aw_base_dir(void)
+{
+    if (!base_dir[0]) {
+        char *p = SDL_GetBasePath();
+        aw_strlcpy(base_dir, p ? p : "", sizeof(base_dir));
+        SDL_free(p);
+    }
+    return base_dir;
+}
+
+static void path_in(char *out, long size, const char *dir, const char *name)
+{
+    snprintf(out, (size_t)size, "%s%s", dir, name);
+}
+
+static void list_save(const struct PlList *l, const char *file)
+{
+    char path[1200];
+    SDL_RWops *f;
+    int i;
+    path_in(path, sizeof(path), aw_pref_dir(), file);
+    f = SDL_RWFromFile(path, "wb");
+    if (!f) return;
+    SDL_RWwrite(f, "#EXTM3U\n", 1, 8);
+    for (i = 0; i < l->n; i++) {
+        char nm[AW_STR * 2], line[AW_STR * 2 + 1100];
+        aw_latin1_to_utf8(nm, l->it[i].name, sizeof(nm));
+        snprintf(line, sizeof(line), "#EXTINF:-1,%s\n%s\n", nm, l->it[i].loc);
+        SDL_RWwrite(f, line, 1, strlen(line));
+    }
+    SDL_RWclose(f);
+}
+
+static char *read_all(const char *path, long *len)
+{
+    SDL_RWops *f = SDL_RWFromFile(path, "rb");
+    Sint64 n;
+    char *b;
+    if (!f) return NULL;
+    n = SDL_RWsize(f);
+    if (n < 0 || n > 64 * 1024 * 1024) { SDL_RWclose(f); return NULL; }
+    b = malloc((size_t)n + 1);
+    if (b && SDL_RWread(f, b, 1, (size_t)n) != (size_t)n) { free(b); b = NULL; }
+    SDL_RWclose(f);
+    if (b) { b[n] = 0; if (len) *len = (long)n; }
+    return b;
+}
+
+static void list_load(struct PlList *l, const char *file)
+{
+    char path[1200], name[AW_STR] = "";
+    char *b, *p;
+    path_in(path, sizeof(path), aw_pref_dir(), file);
+    b = read_all(path, NULL);
+    if (!b) return;
+    for (p = strtok(b, "\r\n"); p; p = strtok(NULL, "\r\n")) {
+        if (!strncmp(p, "#EXTINF:", 8)) {
+            const char *c = strchr(p, ',');
+            if (c) aw_utf8_to_latin1(name, (const unsigned char *)c + 1, (long)strlen(c + 1), sizeof(name));
+        } else if (p[0] && p[0] != '#') {
+            pl_add(l, p, name);
+            name[0] = 0;
+        }
+    }
+    free(b);
+}
+
+static void prefs_save(void)
+{
+    char path[1200], buf[2048];
+    SDL_RWops *f;
+    int i;
+    path_in(path, sizeof(path), aw_pref_dir(), "prefs.txt");
+    f = SDL_RWFromFile(path, "wb");
+    if (!f) return;
+    snprintf(buf, sizeof(buf),
+             "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
+             "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
+             "cur=%d\nkeepon=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
+             app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
+             app.cur, app.keep_on, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+    for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
+    SDL_RWwrite(f, buf, 1, strlen(buf));
+    SDL_RWclose(f);
+    list_save(&pl, "playlist.m3u");
+    list_save(&favs, "favourites.m3u");
+}
+
+static void prefs_load(void)
+{
+    char path[1200], *b, *p;
+    app.theme = 0; app.mode = 0; app.volume = 48; app.title_move = 1;
+    app.skin_half = 4; app.skin_eq = 1; app.skin_pl = 1; app.skin_smooth = 1;
+    app.cur = -1; app.x = app.y = -1; app.w = 520; app.h = 270;
+    app.lx = app.ly = -1; app.lw = 420; app.lh = 480;
+    path_in(path, sizeof(path), aw_pref_dir(), "prefs.txt");
+    b = read_all(path, NULL);
+    if (b) {
+        for (p = strtok(b, "\r\n"); p; p = strtok(NULL, "\r\n")) {
+            char *v = strchr(p, '=');
+            if (!v) continue;
+            *v++ = 0;
+            if (!strcmp(p, "theme")) app.theme = atoi(v) % NTHEMES;
+            else if (!strcmp(p, "mode")) app.mode = atoi(v);
+            else if (!strcmp(p, "visoff")) app.visoff = atoi(v);
+            else if (!strcmp(p, "volume")) app.volume = atoi(v);
+            else if (!strcmp(p, "shuffle")) app.shuffle = atoi(v);
+            else if (!strcmp(p, "repeat")) app.repeat = atoi(v);
+            else if (!strcmp(p, "titlemove")) app.title_move = atoi(v);
+            else if (!strcmp(p, "skin")) aw_strlcpy(app.skin, v, sizeof(app.skin));
+            else if (!strcmp(p, "skinhalf")) app.skin_half = atoi(v);
+            else if (!strcmp(p, "skineq")) app.skin_eq = atoi(v);
+            else if (!strcmp(p, "skinpl")) app.skin_pl = atoi(v);
+            else if (!strcmp(p, "skinsmooth")) app.skin_smooth = atoi(v);
+            else if (!strcmp(p, "eqon")) app.eq_on = atoi(v);
+            else if (!strcmp(p, "eqp")) app.eq_p = atoi(v);
+            else if (!strcmp(p, "eqpre")) app.eq_pre = atoi(v);
+            else if (!strcmp(p, "cur")) app.cur = atoi(v);
+            else if (!strcmp(p, "keepon")) app.keep_on = atoi(v);
+            else if (!strcmp(p, "win")) sscanf(v, "%d %d %d %d", &app.x, &app.y, &app.w, &app.h);
+            else if (!strcmp(p, "listwin")) sscanf(v, "%d %d %d %d", &app.lx, &app.ly, &app.lw, &app.lh);
+            else if (!strcmp(p, "eq")) {
+                int i, k[10] = { 0 };
+                sscanf(v, "%d %d %d %d %d %d %d %d %d %d", k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8, k + 9);
+                for (i = 0; i < 10; i++) app.eq_band[i] = (signed char)(k[i] < -12 ? -12 : k[i] > 12 ? 12 : k[i]);
+            }
+        }
+        free(b);
+    }
+    if (app.mode < 0 || app.mode >= VIZ_STYLES) app.mode = 0;
+    if (app.volume < 0 || app.volume > 64) app.volume = 48;
+    if (app.skin_half < 2 || app.skin_half > 4) app.skin_half = 2;
+    if (app.eq_p < 0 || app.eq_p >= NEQ) app.eq_p = 0;
+    if (app.w < 300) app.w = 300;
+    if (app.h < 150) app.h = 150;
+    list_load(&pl, "playlist.m3u");
+    list_load(&favs, "favourites.m3u");
+    if (app.cur >= pl.n) app.cur = pl.n - 1;
+}
+
+
+/* ---- the window and the shared state --------------------------------------- */
+
+static SDL_Window *win;
+static SDL_Renderer *ren;
+static SDL_Texture *tex;
+static int tex_w, tex_h;
+static uint32_t *fb;
+static long fb_size;
+static int quit;
+static unsigned long tick;              /* 25 a second */
+static int hq_force_full = 1;
+static struct VisState vis;
+static struct Viz viz;
+static unsigned long viz_ms;
+static short vis_window[VIS_SAMPLES];
+static struct DPlayerState ps;
+static char note[160];                  /* a short message for a few seconds */
+static unsigned long note_until;
+static int seeking, seek_pm, seek_show;
+static float px_scale = 1;              /* window points to pixels */
+static uint32_t *scr;
+static long scr_size;
+static int scr_w, scr_h;
+static SDL_Rect sk_dst;
+static int in_background;
+
+static void set_note(const char *s)
+{
+    aw_strlcpy(note, s, sizeof(note));
+    note_until = tick + 75;
+}
+
+/* ---- Winamp skins -------------------------------------------------------- */
+
+static struct Skin skin, skin_base;
+static int skin_loaded, skin_mode;
+static struct SkinWin skw;
+static int sk_vis, sk_remaining, sk_top, sk_sel = -1, sk_btn, sk_drag, sk_dc_row = -1;
+static unsigned long sk_dc_t;
+static char sk_note[96];
+static unsigned long sk_note_until;
+
+
+#define MAX_SKINS 64
+static char skin_list[MAX_SKINS][128];
+static int nskins;
+
+int skin_mode_on(void) { return skin_mode; }
+
+static void skin_note(const char *s)
+{
+    aw_strlcpy(sk_note, s, sizeof(sk_note));
+    sk_note_until = tick + 50;
+}
+
+int aw_list_dir(const char *dir, void (*found)(const char *name, int is_dir));
+
+static void skin_found(const char *n, int is_dir)
+{
+    long l = (long)strlen(n);
+    int i;
+    if (nskins >= MAX_SKINS || n[0] == '.' || l >= 120) return;
+    if (!is_dir && !(l > 4 && (!aw_strnicmp(n + l - 4, ".wsz", 4) || !aw_strnicmp(n + l - 4, ".zip", 4)))) return;
+    for (i = 0; i < nskins; i++) if (!strcmp(skin_list[i], n)) return;
+    aw_strlcpy(skin_list[nskins++], n, sizeof(skin_list[0]));
+}
+
+static void skin_scan_dir(const char *dir) { aw_list_dir(dir, skin_found); }
+
+static void skin_scan(void)
+{
+    char d[1200];
+    int i, j;
+    nskins = 0;
+#ifdef __ANDROID__
+    {   /* inside the APK (assets/skins), where no folder can be listed */
+        static const char *const builtin[] = { "Classic Amiga.wsz", "Dark.wsz", "Graphite.wsz", "LCD.wsz", "Modern.wsz", "Neon.wsz" };
+        int k;
+        for (k = 0; k < 6; k++) skin_found(builtin[k], 0);
+    }
+#endif
+    path_in(d, sizeof(d), aw_base_dir(), "skins");
+    skin_scan_dir(d);
+    path_in(d, sizeof(d), aw_pref_dir(), "skins");
+    skin_scan_dir(d);
+    for (i = 1; i < nskins; i++)            /* sorted */
+        for (j = i; j > 0 && SDL_strcasecmp(skin_list[j - 1], skin_list[j]) > 0; j--) {
+            char t[128];
+            strcpy(t, skin_list[j]); strcpy(skin_list[j], skin_list[j - 1]); strcpy(skin_list[j - 1], t);
+        }
+}
+
+struct DirCtx { char dir[1200]; };
+static unsigned char *read_from_dir(void *ctx, const char *name, long *len)
+{
+    struct DirCtx *c = ctx;
+    char p[1400];
+    snprintf(p, sizeof(p), "%s/%s", c->dir, name);
+    {
+        unsigned char *b = (unsigned char *)read_all(p, len);
+        if (b) return b;
+    }
+    /* any case: try lower case */
+    {
+        char lo[200];
+        int i;
+        for (i = 0; name[i] && i < 199; i++) lo[i] = (char)((name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i]);
+        lo[i] = 0;
+        snprintf(p, sizeof(p), "%s/%s", c->dir, lo);
+        return (unsigned char *)read_all(p, len);
+    }
+}
+
+static int skin_load_named(struct Skin *s, const char *name, const struct Skin *base)
+{
+    char p[1200];
+    int k;
+    const char *dirs[2];
+    dirs[0] = aw_base_dir();
+    dirs[1] = aw_pref_dir();
+    for (k = 0; k < 2; k++) {
+        long len;
+        char *z;
+        snprintf(p, sizeof(p), "%sskins/%s", dirs[k], name);
+        z = read_all(p, &len);
+        if (z) {
+            int ok = skin_load_zip(s, (unsigned char *)z, len, base);
+            free(z);
+            if (ok) return 1;
+        } else {
+            struct DirCtx c;
+            aw_strlcpy(c.dir, p, sizeof(c.dir));
+            if (skin_load_dir(s, read_from_dir, &c, base)) return 1;
+        }
+    }
+    return 0;
+}
+
+static int skin_load(const char *name)
+{
+    if (skin_loaded) { skin_free(&skin); skin_loaded = 0; }
+    if (!name[0]) return 0;
+    skin_loaded = skin_load_named(&skin, name, NULL);
+    if (!skin_loaded) {         /* missing pictures: Modern's stand in */
+        if (!skin_base.loaded && !skin_load_named(&skin_base, "Modern.wsz", NULL)) return 0;
+        skin_loaded = skin_load_named(&skin, name, &skin_base);
+    }
+    return skin_loaded;
+}
+
+static int skin_h(void) { return skinwin_height(app.skin_eq, app.skin_pl); }
+
+static void apply_window_mode(void);
+static void radio_search(const char *what);
+
+static void skin_resize(void)
+{
+    int w = SKW_SIZE(SKW_W, app.skin_half), h = SKW_SIZE(skin_h(), app.skin_half);
+    skinwin_setup(&skw, &skin, app.skin_half, app.skin_eq, app.skin_pl);
+#ifndef AW_MOBILE
+    SDL_SetWindowSize(win, w, h);
+#else
+    (void)w; (void)h;
+#endif
+    scr_w = 0;
+    hq_force_full = 1;
+}
+
+static const char *sk_pl_name(void *ctx, int i) { (void)ctx; return i >= 0 && i < pl.n ? pl.it[i].name : ""; }
+
+static void skin_state(struct SkinState *s)
+{
+    static char title[AW_STR * 2 + 40], status[200];
+    static int bars[19], peaks[19], scope[76];
+    int i, rows = skinwin_pl_rows(&skw);
+    memset(s, 0, sizeof(*s));
+    s->state = ps.state == PS_PAUSED ? 2 : (ps.state == PS_PLAYING || ps.state == PS_CONNECTING || ps.state == PS_BUFFERING) ? 1 : 0;
+    s->elapsed = (long)(ps.elapsed_ms / 1000);
+    s->total = ps.stream ? 0 : (long)(ps.duration_ms / 1000);
+    s->remaining = sk_remaining;
+    if (sk_note[0] && tick < sk_note_until) s->title = sk_note;
+    else {
+        char *p = title;
+        const char *t = ps.title[0] ? ps.title : (app.cur >= 0 && app.cur < pl.n) ? pl.it[app.cur].name : "AmiWave " AW_VERSION;
+        if (app.cur >= 0) { sprintf(p, "%d. ", app.cur + 1); p += strlen(p); }
+        if (ps.artist[0] && !strstr(t, ps.artist)) { strcpy(p, ps.artist); strcat(p, " - "); p += strlen(p); }
+        strcpy(p, t);
+        if (s->total) { p += strlen(p); sprintf(p, " (%ld:%02ld)", s->total / 60, s->total % 60); }
+        if (ps.state == PS_ERROR && ps.message[0]) aw_strlcpy(title, ps.message, sizeof(title));
+        s->title = title;
+    }
+    s->kbps = (int)ps.bitrate;
+    s->khz = (int)((ps.rate + 500) / 1000);
+    s->stereo = s->state ? 1 : -1;
+    s->volume = app.volume * 100 / 64;
+    if (!ps.stream && ps.seekable && ps.duration_ms)
+        s->pos = (seeking || seek_show > 0) ? seek_pm : (int)((unsigned long long)ps.elapsed_ms * 1000 / ps.duration_ms);
+    else s->pos = -1;
+    if (s->pos > 1000) s->pos = 1000;
+    s->shuffle = app.shuffle;
+    s->repeat = app.repeat;
+    s->show_eq = app.skin_eq;
+    s->show_pl = app.skin_pl;
+    s->eq_on = app.eq_on;
+    for (i = 0; i < 10; i++) s->eq[i] = app.eq_band[i];
+    s->pre = app.eq_pre;
+    s->vis_mode = app.visoff ? 2 : sk_vis;
+    s->viz = &viz;
+    s->wave = vis_window;
+    s->vis_frame = tick;
+    for (i = 0; i < 19; i++) {
+        int b = i * VIZ_BANDS / 19;
+        long l = vis.level[b] >> 10, k = vis.peak[b] >> 10;
+        bars[i] = l < 0 ? 0 : l > 16 ? 16 : (int)l;
+        peaks[i] = k < 0 ? 0 : k > 16 ? 16 : (int)k;
+    }
+    for (i = 0; i < 76; i++) {
+        long v = vis_window[i * VIS_SAMPLES / 76] / 2048;
+        scope[i] = v < -8 ? -8 : v > 7 ? 7 : (int)v;
+    }
+    s->bars = bars; s->peaks = peaks; s->scope = scope;
+    s->blink = ps.state != PS_PAUSED || (tick / 12) % 2 == 0;
+    s->active = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    if (sk_top > pl.n - rows) sk_top = pl.n - rows;
+    if (sk_top < 0) sk_top = 0;
+    if (sk_sel >= pl.n) sk_sel = pl.n - 1;
+    s->pl_count = pl.n;
+    s->pl_cur = app.cur;
+    s->pl_sel = sk_sel;
+    s->pl_top = sk_top;
+    s->pl_name = sk_pl_name;
+    s->pl_total = -1;
+    s->marquee_t = tick;
+    if (note[0] && tick < note_until) aw_strlcpy(status, note, sizeof(status));
+    else if (ps.state == PS_PLAYING || ps.state == PS_PAUSED)
+        sprintf(status, "Decoding %d%%%s", ps.dec_pct, ps.stream ? "   stream" : "");
+    else if (ps.state == PS_CONNECTING) strcpy(status, "Connecting...");
+    else strcpy(status, "Tap Settings below for options");
+    s->status = status;
+}
+
+static int skin_w(void) { return SKW_SIZE(SKW_W, app.skin_half); }
+static int skin_hh(void) { return SKW_SIZE(skin_h(), app.skin_half); }
+
+/* screen pixels to the skin's */
+static void to_skin(int x, int y, int *sx, int *sy)
+{
+    *sx = sk_dst.w ? (int)((long)(x - sk_dst.x) * skin_w() / sk_dst.w) : x;
+    *sy = sk_dst.h ? (int)((long)(y - sk_dst.y) * skin_hh() / sk_dst.h) : y;
+}
+
+static int ensure_fb(int w, int h)
+{
+    long need = (long)w * h * 4;
+    if (need > fb_size) {
+        free(fb);
+        fb = malloc((size_t)need);
+        fb_size = fb ? need : 0;
+        hq_force_full = 1;
+    }
+    return fb != NULL;
+}
+
+static int ensure_scr(int w, int h)
+{
+    long need = (long)w * h * 4;
+    if (need > scr_size) {
+        free(scr);
+        scr = malloc((size_t)need);
+        scr_size = scr ? need : 0;
+    }
+    if (!scr) return 0;
+    scr_w = w;
+    scr_h = h;
+    if (!tex || tex_w != w || tex_h != h) {
+        if (tex) SDL_DestroyTexture(tex);
+        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+        tex_w = w;
+        tex_h = h;
+    }
+    return tex != NULL;
+}
+
+/* src (sw x sh) into the screen at d, scaled (nearest pixel) */
+static void blit_scaled(const uint32_t *src, int sw, int sh, const SDL_Rect *d)
+{
+    int x, y;
+    if (d->w <= 0 || d->h <= 0) return;
+    if (d->w == sw && d->h == sh) {
+        for (y = 0; y < sh; y++) {
+            int dy = d->y + y;
+            if (dy < 0 || dy >= scr_h) continue;
+            memcpy(scr + (long)dy * scr_w + d->x, src + (long)y * sw, (size_t)sw * 4);
+        }
+        return;
+    }
+    {
+        static int *xmap;
+        static int xmap_n;
+        if (xmap_n < d->w) { free(xmap); xmap = malloc(sizeof(int) * (size_t)d->w); xmap_n = xmap ? d->w : 0; }
+        if (!xmap) return;
+        for (x = 0; x < d->w; x++) xmap[x] = (int)((long)x * sw / d->w);
+        for (y = 0; y < d->h; y++) {
+            int dy = d->y + y;
+            const uint32_t *s = src + (long)((long)y * sh / d->h) * sw;
+            uint32_t *o;
+            if (dy < 0 || dy >= scr_h) continue;
+            o = scr + (long)dy * scr_w + d->x;
+            for (x = 0; x < d->w; x++) o[x] = s[xmap[x]];
+        }
+    }
+}
+
+static void fill_scr(uint32_t c)
+{
+    long i, n = (long)scr_w * scr_h;
+    for (i = 0; i < n; i++) scr[i] = c;
+}
+
+/* ---- playing --------------------------------------------------------------- */
+
+static void play_index(int i)
+{
+    if (i < 0 || i >= pl.n) return;
+    app.cur = i;
+    player_play(pl.it[i].loc);
+    hq_force_full = 1;
+}
+
+static int random_track(void)
+{
+    if (pl.n <= 1) return 0;
+    {
+        int k = (int)(((unsigned)rand()) % (unsigned)(pl.n - 1));
+        return k >= app.cur ? k + 1 : k;
+    }
+}
+
+static void next_track(int dir)
+{
+    if (!pl.n) return;
+    if (app.shuffle && dir > 0) { play_index(random_track()); return; }
+    {
+        int i = app.cur + dir;
+        if (i >= pl.n) i = app.repeat ? 0 : pl.n - 1;
+        if (i < 0) i = app.repeat ? pl.n - 1 : 0;
+        play_index(i);
+    }
+}
+
+static void play_pause(void)
+{
+    if (ps.state == PS_PLAYING && ps.stream) player_stop();
+    else if (ps.state == PS_PLAYING) player_pause(1);
+    else if (ps.state == PS_PAUSED) player_pause(0);
+    else if (ps.state == PS_CONNECTING || ps.state == PS_BUFFERING) player_stop();
+    else if (pl.n) play_index(app.cur < 0 ? 0 : app.cur);
+}
+
+static void set_volume(int v)
+{
+    app.volume = v < 0 ? 0 : v > 64 ? 64 : v;
+    player_volume(app.volume);
+}
+
+static void eq_send(void) { player_eq(app.eq_on, app.eq_band, app.eq_pre); }
+
+static void toggle_fav(void)
+{
+    int k;
+    if (app.cur < 0 || app.cur >= pl.n) return;
+    k = pl_find(&favs, pl.it[app.cur].loc);
+    if (k >= 0) { pl_remove(&favs, k); set_note("Removed from the favourites"); }
+    else { pl_add(&favs, pl.it[app.cur].loc, pl.it[app.cur].name); set_note("Added to the favourites"); }
+    list_save(&favs, "favourites.m3u");
+}
+
+
+static void add_file_cb(const char *path)
+{
+    if (pl_find(&pl, path) < 0) pl_add(&pl, path, aw_choose_name);
+}
+
+static void open_files(int play)
+{
+    int before = pl.n;
+    if (aw_choose_files(add_file_cb) < 0) {
+        set_note("AmiWave needs \"Music and audio\" allowed: Settings, Apps, AmiWave, Permissions");
+        return;
+    }
+    if (pl.n > before) {
+        char t[64];
+        list_save(&pl, "playlist.m3u");
+        snprintf(t, sizeof(t), "%d added to the playlist", pl.n - before);
+        set_note(t);
+        if (play && ps.state != PS_PLAYING) play_index(before);
+    }
+#ifdef __ANDROID__
+    else set_note("No new MP3s found on this device");
+#elif defined(AW_IOS)
+    else set_note("Copy MP3s to AmiWave in the Files app first");
+#endif
+}
+
+/* ---- text entry (Open URL, radio search) ---------------------------------- */
+
+enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER };
+static char filter[128];                /* the playlist's search */
+static char radio_what[256];
+static int screen_music_radio(void);
+static int te_kind;
+static char te_text[512];
+static char te_prompt[64];
+
+static void text_entry(int kind, const char *prompt)
+{
+    te_kind = kind;
+    te_text[0] = 0;
+    aw_strlcpy(te_prompt, prompt, sizeof(te_prompt));
+    SDL_StartTextInput();
+}
+
+
+static void text_done(int ok)
+{
+    int kind = te_kind;
+    te_kind = TE_NONE;
+    SDL_StopTextInput();
+    if (!ok) return;
+    if (kind == TE_FILTER && !te_text[0]) { filter[0] = 0; return; }
+    if (!te_text[0]) return;
+    if (kind == TE_URL) {
+        char u[600];
+        if (aw_strnicmp(te_text, "http", 4)) snprintf(u, sizeof(u), "http://%s", te_text);
+        else aw_strlcpy(u, te_text, sizeof(u));
+        pl_add(&pl, u, NULL);
+        list_save(&pl, "playlist.m3u");
+        play_index(pl.n - 1);
+    } else if (kind == TE_SEARCH) {
+        char l1[512];
+        aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
+        screen_music_radio();
+        radio_search(l1);
+    } else if (kind == TE_FILTER) {
+        aw_utf8_to_latin1(filter, (unsigned char *)te_text, (long)strlen(te_text), sizeof(filter));
+    }
+}
+
+static struct Station stations[RADIO_MAX];
+static int nstations;
+static char radio_msg[128] = "Fetching the top stations...";
+static SDL_Thread *radio_th;
+static volatile int radio_done;
+static struct Station radio_res[RADIO_MAX];
+static int radio_n;
+static char radio_err[128];
+static int radio_thread(void *ud)
+{
+    (void)ud;
+    radio_n = radio_fetch(radio_what, radio_res, RADIO_MAX, radio_err, sizeof(radio_err));
+    radio_done = 1;
+    return 0;
+}
+
+static void radio_search(const char *what)
+{
+    if (radio_th) return;
+    aw_strlcpy(radio_what, what ? what : "", sizeof(radio_what));
+    snprintf(radio_msg, sizeof(radio_msg), what && *what ? "Searching for %s..." : "Fetching the top stations...", what);
+    radio_done = 0;
+    radio_th = SDL_CreateThread(radio_thread, "AmiWave radio", NULL);
+}
+
+static void radio_list_new(void);
+
+static void radio_poll(void)
+{
+    if (radio_th && radio_done) {
+        SDL_WaitThread(radio_th, NULL);
+        radio_th = NULL;
+        nstations = radio_n;
+        memcpy(stations, radio_res, sizeof(stations[0]) * (size_t)radio_n);
+        if (nstations) snprintf(radio_msg, sizeof(radio_msg), "%d stations%s%s", nstations, radio_what[0] ? " for " : "", radio_what);
+        else aw_strlcpy(radio_msg, radio_err, sizeof(radio_msg));
+        radio_list_new();
+    }
+}
+
+/* ---- skins: choosing one ---------------------------------------------------- */
+
+
+static void apply_window_mode(void)
+{
+    int want = app.skin[0] && skin_loaded;
+    if (want && !skin_mode) {
+        skin_mode = 1;
+#ifndef AW_MOBILE
+        SDL_GetWindowSize(win, &norm_w, &norm_h);
+        SDL_SetWindowBordered(win, SDL_FALSE);
+        SDL_SetWindowResizable(win, SDL_FALSE);
+#endif
+        skinwin_smooth = app.skin_smooth;
+        skin_resize();
+        sk_vis = app.visoff ? 2 : app.mode > 0 ? SKV_STYLE + app.mode - 1 : 0;
+    } else if (!want && skin_mode) {
+        skin_mode = 0;
+        skinwin_free(&skw);
+#ifndef AW_MOBILE
+        SDL_SetWindowBordered(win, SDL_TRUE);
+        SDL_SetWindowResizable(win, SDL_TRUE);
+        SDL_SetWindowSize(win, norm_w ? norm_w : app.w, norm_h ? norm_h : app.h);
+#endif
+    } else if (want) skin_resize();
+    scr_w = 0;
+    hq_force_full = 1;
+}
+
+static void set_skin(const char *name)
+{
+    aw_strlcpy(app.skin, name, sizeof(app.skin));
+    if (name[0] && !skin_load(name)) {
+        set_note("That skin couldn't be read");
+        app.skin[0] = 0;
+    }
+    apply_window_mode();
+}
+
+/* ---- skins: the mouse -------------------------------------------------------- */
+
+static void skin_action(int h)
+{
+    switch (h) {
+    case SKH_CLOSE: case SKH_MINIMIZE: case SKH_OPTIONS: case SKH_ABOUT: break;
+    case SKH_SHADE: app.skin_eq = app.skin_pl = 0; skin_resize(); break;
+    case SKH_PREV: case SKH_PL_PREV: next_track(-1); break;
+    case SKH_NEXT: case SKH_PL_NEXT: next_track(1); break;
+    case SKH_PLAY: case SKH_PL_PLAY:
+        if (ps.state == PS_PAUSED) player_pause(0);
+        else if (sk_sel >= 0 && sk_sel != app.cur && app.skin_pl) play_index(sk_sel);
+        else play_index(app.cur < 0 ? 0 : app.cur);
+        break;
+    case SKH_PAUSE: case SKH_PL_PAUSE: if (ps.state == PS_PLAYING || ps.state == PS_PAUSED) player_pause(ps.state == PS_PLAYING); break;
+    case SKH_STOP: case SKH_PL_STOP: player_stop(); break;
+    case SKH_EJECT: case SKH_PL_EJECT: open_files(1); break;
+    case SKH_SHUFFLE: app.shuffle = !app.shuffle; skin_note(app.shuffle ? "Shuffle on" : "Shuffle off"); break;
+    case SKH_REPEAT: app.repeat = !app.repeat; skin_note(app.repeat ? "Repeat on" : "Repeat off"); break;
+    case SKH_EQBTN: app.skin_eq = !app.skin_eq; skin_resize(); break;
+    case SKH_PLBTN: app.skin_pl = !app.skin_pl; skin_resize(); break;
+    case SKH_EQ_CLOSE: app.skin_eq = 0; skin_resize(); break;
+    case SKH_PL_CLOSE: app.skin_pl = 0; skin_resize(); break;
+    case SKH_EQ_ON: app.eq_on = !app.eq_on; skin_note(app.eq_on ? "Equaliser on" : "Equaliser off"); eq_send(); break;
+    case SKH_EQ_AUTO: skin_note("EQ: use Presets to step through"); break;
+    case SKH_EQ_PRESETS: {
+        char t[64];
+        app.eq_p = (app.eq_p + 1) % NEQ;
+        memcpy(app.eq_band, eq_preset[app.eq_p], 10);
+        app.eq_pre = 0;
+        app.eq_on = 1;
+        snprintf(t, sizeof(t), "EQ preset: %s", eq_name[app.eq_p]);
+        skin_note(t);
+        eq_send();
+        break;
+    }
+    case SKH_PL_ADD: open_files(0); break;
+    case SKH_PL_REM:
+        if (sk_sel >= 0 && sk_sel < pl.n) {
+            pl_remove(&pl, sk_sel);
+            if (app.cur > sk_sel) app.cur--;
+            list_save(&pl, "playlist.m3u");
+        }
+        break;
+    case SKH_PL_SEL: sk_sel = app.cur; break;
+    case SKH_PL_MISC: case SKH_PL_LISTBTN: break;
+    }
+}
+
+static void skin_slide(int what, int x, int y)
+{
+    struct SkinState s;
+    int v;
+    skin_state(&s);
+    v = skinwin_value(&skw, &s, what, x, y);
+    if (what == SKH_VOLUME) set_volume((v * 64 + 500) / 1000);
+    else if (what == SKH_POS) seek_pm = v;
+    else if (what == SKH_PL_SCROLL) sk_top = v;
+    else if (what == SKH_EQ_PRE) { if (app.eq_pre != v) { app.eq_pre = v; eq_send(); } }
+    else if (what >= SKH_EQ_BAND0 && what < SKH_EQ_BAND0 + 10) {
+        int b = what - SKH_EQ_BAND0;
+        if (app.eq_band[b] != v) { app.eq_band[b] = (signed char)v; eq_send(); }
+    }
+}
+
+static void skin_down(int x, int y, int shift)
+{
+    struct SkinState s;
+    int h;
+    skin_state(&s);
+    h = skinwin_hit(&skw, &s, x, y);
+    switch (h) {
+    case SKH_NONE: case SKH_DRAG: break;
+    case SKH_TIME: sk_remaining = !sk_remaining; break;
+    case SKH_VIS: {
+        static const char *const own[3] = { "Visualiser: analyser", "Visualiser: scope", "Visualiser: off" };
+        int last = SKV_STYLE + VIZ_STYLES - 2, cur = app.visoff ? 2 : sk_vis;
+        if (!shift) sk_vis = cur == 1 ? SKV_STYLE : cur == last ? 2 : cur == 2 ? 0 : cur + 1;
+        else sk_vis = cur == SKV_STYLE ? 1 : cur == 0 ? 2 : cur == 2 ? last : cur - 1;
+        app.visoff = sk_vis == 2;
+        if (sk_vis >= SKV_STYLE) {
+            char t[64];
+            snprintf(t, sizeof(t), "Visualiser: %s", viz_style_names[sk_vis - SKV_STYLE + 1]);
+            skin_note(t);
+        } else skin_note(own[sk_vis]);
+        break;
+    }
+    case SKH_BALANCE: break;
+    case SKH_PL_LIST: {
+        int row = skinwin_value(&skw, &s, SKH_PL_LIST, x, y);
+        if (row >= 0) {
+            if (row == sk_dc_row && SDL_GetTicks() - sk_dc_t < 450) { play_index(row); sk_dc_row = -1; }
+            else { sk_dc_row = row; sk_dc_t = SDL_GetTicks(); }
+            sk_sel = row;
+        }
+        break;
+    }
+    case SKH_VOLUME: case SKH_POS: case SKH_PL_SCROLL: case SKH_EQ_PRE:
+        if (h == SKH_POS) seeking = 1;
+        sk_drag = h;
+        skw.pressed = h;
+        skin_slide(h, x, y);
+        break;
+    default:
+        if (h >= SKH_EQ_BAND0 && h < SKH_EQ_BAND0 + 10) { sk_drag = h; skw.pressed = h; skin_slide(h, x, y); }
+        else { sk_btn = h; skw.pressed = h; }
+        break;
+    }
+}
+
+static void skin_up(int x, int y)
+{
+    struct SkinState s;
+    if (sk_drag == SKH_POS) { seeking = 0; seek_show = 25; player_seek(seek_pm); }
+    if (sk_btn) {
+        int b = sk_btn;
+        skin_state(&s);
+        sk_btn = 0;
+        skw.pressed = 0;
+        if (skinwin_hit(&skw, &s, x, y) == b) skin_action(b);
+    }
+    sk_drag = 0;
+    skw.pressed = 0;
+}
+
+static void skin_move(int x, int y)
+{
+    if (sk_drag) skin_slide(sk_drag, x, y);
+    else if (sk_btn) {
+        struct SkinState s;
+        skin_state(&s);
+        skw.pressed = skinwin_hit(&skw, &s, x, y) == sk_btn ? sk_btn : 0;
+    }
+}
+
+/* ---- the visualiser, 25 times a second ------------------------------------------ */
+
+static unsigned long frame_no;          /* 50 a second */
+
+static void update_vis(void)
+{
+    int bands[VIZ_BANDS], peaks[VIZ_BANDS], i;
+    if (ps.state == PS_PLAYING && player_vis(vis_window)) vis_update_spectrum(&vis, vis_window);
+    else {
+        memset(vis_window, 0, sizeof(vis_window));
+        if (ps.state == PS_PAUSED || ps.state == PS_PLAYING) vis_update_fall(&vis);
+        else vis_update_idle(&vis);
+    }
+    viz_ms += 20;
+    if (seek_show > 0 && (frame_no & 1)) seek_show--;
+    /* (the cards on Visuals show every style: always moved on) */
+    /* the other styles' motion (rings, particles, the waterfall) is set
+       per 25th of a second: moved on every other picture, from the newest
+       spectrum */
+    if (frame_no & 1) return;
+    for (i = 0; i < VIZ_BANDS; i++) {
+        long l = vis.level[i] * 4096 / (vis.nrows * 256L), p = vis.peak[i] * 4096 / (vis.nrows * 256L);
+        bands[i] = l > 4096 ? 4096 : l < 0 ? 0 : (int)l;
+        peaks[i] = p > 4096 ? 4096 : p < 0 ? 0 : (int)p;
+    }
+    viz_step(&viz, viz_ms, ps.state == PS_PLAYING, bands, peaks);
+}
+
+static void title_update(void)
+{
+    static unsigned long seq = ~0UL;
+    if (ps.seq != seq) {
+        char t[AW_STR * 2], u[AW_STR * 4];
+        seq = ps.seq;
+        if (ps.title[0]) snprintf(t, sizeof(t), "AmiWave - %s", ps.title);
+        else aw_strlcpy(t, "AmiWave", sizeof(t));
+        aw_latin1_to_utf8(u, t, sizeof(u));
+        (void)u;
+        /* a file's title goes to the playlist */
+        if (app.cur >= 0 && app.cur < pl.n && ps.title[0] && !ps.stream && aw_strnicmp(pl.it[app.cur].loc, "http", 4)) {
+            if (ps.artist[0]) snprintf(pl.it[app.cur].name, sizeof(pl.it[0].name), "%s - %s", ps.artist, ps.title);
+            else aw_strlcpy(pl.it[app.cur].name, ps.title, sizeof(pl.it[0].name));
+        }
+    }
+}
+
+/* ======================================================================
+ * The touch interface: four screens under a tab bar (Player, Music,
+ * Radio = Music's Radio tab, Visuals, Settings), sheets that slide up for
+ * choices, the Winamp skin scaled to the width with big buttons under it.
+ * Everything is drawn with rgbgfx into one picture the size of the screen.
+ * Sizes are in dp (points), DP() turns them into pixels.
+ * ====================================================================== */
+
+static int W, H;                        /* the screen, pixels */
+static float S = 1;                     /* pixels per dp */
+#define DP(v) ((int)((v) * S + 0.5f))
+static int inset_top, inset_bot, inset_side;
+static struct RBuf R;
+
+enum { SCR_PLAYER, SCR_MUSIC, SCR_VIS, SCR_SETTINGS, NSCR };
+static int screen, mtab;                /* mtab: 0 playlist, 1 radio, 2 favourites */
+static int scroll[NSCR + 3];            /* pixels; music's per tab at NSCR + mtab */
+static int scroll_max[NSCR + 3];
+
+/* ---- colours ------------------------------------------------------------ */
+
+static rgb_t C_BG, C_SURF, C_SURF2, C_LINE, C_TEXT, C_DIM, C_ACC, C_ACC2, C_ONACC;
+
+static rgb_t mixc(rgb_t a, rgb_t b, int k)      /* k/256 of b */
+{
+    int r = (int)((a >> 16 & 255) * (256 - k) + (b >> 16 & 255) * k) >> 8;
+    int g = (int)((a >> 8 & 255) * (256 - k) + (b >> 8 & 255) * k) >> 8;
+    int bl = (int)((a & 255) * (256 - k) + (b & 255) * k) >> 8;
+    return RGB(r, g, bl);
+}
+
+static rgb_t trgb(const unsigned char *c) { return RGB(c[0], c[1], c[2]); }
+
+static void set_colours(void)
+{
+    const struct Theme *t = &themes[app.theme];
+    C_BG = mixc(trgb(t->bg[0]), 0, 40);
+    C_SURF = mixc(C_BG, 0xFFFFFF, 14);
+    C_SURF2 = mixc(C_BG, 0xFFFFFF, 26);
+    C_LINE = mixc(C_BG, 0xFFFFFF, 34);
+    C_TEXT = RGB(0xF2, 0xF0, 0xFA);
+    C_DIM = RGB(0x9C, 0x97, 0xB6);
+    C_ACC = trgb(t->grad[4]);
+    C_ACC2 = trgb(t->grad[0]);
+    if (app.theme == 3) C_ACC = trgb(t->grad[2]);           /* Amiga: orange */
+    C_ONACC = RGB(0x14, 0x08, 0x10);
+}
+
+/* ---- fonts and text ------------------------------------------------------- */
+
+static struct { struct RFont *f; int bold, px; } fcache[16];
+
+static struct RFont *font(int bold, int dp)
+{
+    int px = DP(dp), i, free_i = -1;
+    for (i = 0; i < 16; i++) {
+        if (fcache[i].f && fcache[i].bold == bold && fcache[i].px == px) return fcache[i].f;
+        if (!fcache[i].f && free_i < 0) free_i = i;
+    }
+    if (free_i < 0) { rf_close(fcache[15].f); fcache[15].f = NULL; free_i = 15; }
+    fcache[free_i].f = rf_open(bold ? &font_bold : &font_book, px);
+    fcache[free_i].bold = bold;
+    fcache[free_i].px = px;
+    return fcache[free_i].f;
+}
+
+static void fonts_drop(void)
+{
+    int i;
+    for (i = 0; i < 16; i++) { rf_close(fcache[i].f); fcache[i].f = NULL; }
+}
+
+/* text with its top at y; maxw cuts it with dots */
+static void text(int x, int y, const char *s, int bold, int dp, rgb_t c, int maxw)
+{
+    struct RFont *f = font(bold, dp);
+    if (!f || !s) return;
+    rf_text(&R, f, x, y + rf_ascent(f), s, maxw > 0 ? maxw : W, c, 255);
+}
+
+static int textw(const char *s, int bold, int dp)
+{
+    struct RFont *f = font(bold, dp);
+    return f && s ? rf_width(f, s) : 0;
+}
+
+/* centred in the box x0..x1, vertically on cy */
+static void text_c(int x0, int x1, int cy, const char *s, int bold, int dp, rgb_t c)
+{
+    struct RFont *f = font(bold, dp);
+    int w;
+    if (!f) return;
+    w = rf_width(f, s);
+    if (w > x1 - x0) w = x1 - x0;
+    rf_text(&R, f, x0 + (x1 - x0 - w) / 2, cy - rf_height(f) / 2 + rf_ascent(f), s, x1 - x0, c, 255);
+}
+
+/* ---- shapes and icons --------------------------------------------------- */
+
+static void box(int x0, int y0, int x1, int y1, int rad, rgb_t c, int a)
+{
+    rg_rrect(&R, TOFX(x0), TOFX(y0), TOFX(x1), TOFX(y1), TOFX(rad), c, a);
+}
+
+static void disc(int cx, int cy, int r, rgb_t c, int a) { rg_disc(&R, TOFX(cx), TOFX(cy), TOFX(r), c, a); }
+
+static void line(int x0, int y0, int x1, int y1, int t, rgb_t c)
+{
+    rg_capsule(&R, TOFX(x0), TOFX(y0), TOFX(x1), TOFX(y1), TOFX(t) / 2, c, 255);
+}
+
+static void tri(int x0, int y0, int x1, int y1, int x2, int y2, rgb_t c)
+{
+    int p[6];
+    p[0] = TOFX(x0); p[1] = TOFX(y0); p[2] = TOFX(x1); p[3] = TOFX(y1); p[4] = TOFX(x2); p[5] = TOFX(y2);
+    rg_poly(&R, p, 3, c, 255);
+}
+
+enum { IC_PLAY, IC_PAUSE, IC_STOP, IC_PREV, IC_NEXT, IC_SHUF, IC_REP, IC_STAR, IC_STAR_O, IC_VOL, IC_PLUS,
+       IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X };
+
+/* an icon about s pixels across, centred on cx, cy */
+static void icon(int kind, int cx, int cy, int s, rgb_t c)
+{
+    int h = s / 2, t = s / 9 < 2 ? 2 : s / 9;
+    switch (kind) {
+    case IC_PLAY: tri(cx - h * 6 / 10, cy - h, cx - h * 6 / 10, cy + h, cx + h * 9 / 10, cy, c); break;
+    case IC_PAUSE:
+        box(cx - h * 8 / 10, cy - h * 9 / 10, cx - h * 2 / 10, cy + h * 9 / 10, t / 2, c, 255);
+        box(cx + h * 2 / 10, cy - h * 9 / 10, cx + h * 8 / 10, cy + h * 9 / 10, t / 2, c, 255);
+        break;
+    case IC_STOP: box(cx - h * 7 / 10, cy - h * 7 / 10, cx + h * 7 / 10, cy + h * 7 / 10, t / 2, c, 255); break;
+    case IC_PREV:
+        box(cx - h * 9 / 10, cy - h * 8 / 10, cx - h * 6 / 10, cy + h * 8 / 10, 1, c, 255);
+        tri(cx + h * 8 / 10, cy - h * 8 / 10, cx + h * 8 / 10, cy + h * 8 / 10, cx - h * 5 / 10, cy, c);
+        break;
+    case IC_NEXT:
+        box(cx + h * 6 / 10, cy - h * 8 / 10, cx + h * 9 / 10, cy + h * 8 / 10, 1, c, 255);
+        tri(cx - h * 8 / 10, cy - h * 8 / 10, cx - h * 8 / 10, cy + h * 8 / 10, cx + h * 5 / 10, cy, c);
+        break;
+    case IC_SHUF:
+        line(cx - h, cy + h * 6 / 10, cx + h * 6 / 10, cy - h * 6 / 10, t, c);
+        line(cx - h, cy - h * 6 / 10, cx - h / 4, cy - h / 10, t, c);
+        line(cx + h / 6, cy + h / 4, cx + h * 6 / 10, cy + h * 6 / 10, t, c);
+        tri(cx + h, cy - h * 6 / 10, cx + h * 4 / 10, cy - h, cx + h * 4 / 10, cy - h * 2 / 10, c);
+        tri(cx + h, cy + h * 6 / 10, cx + h * 4 / 10, cy + h * 2 / 10, cx + h * 4 / 10, cy + h, c);
+        break;
+    case IC_REP:
+        line(cx - h * 8 / 10, cy - h * 4 / 10, cx + h * 6 / 10, cy - h * 4 / 10, t, c);
+        line(cx - h * 8 / 10, cy - h * 4 / 10, cx - h * 8 / 10, cy + h * 1 / 10, t, c);
+        line(cx + h * 8 / 10, cy + h * 4 / 10, cx - h * 6 / 10, cy + h * 4 / 10, t, c);
+        line(cx + h * 8 / 10, cy + h * 4 / 10, cx + h * 8 / 10, cy - h * 1 / 10, t, c);
+        tri(cx + h, cy - h * 4 / 10, cx + h * 4 / 10, cy - h * 8 / 10, cx + h * 4 / 10, cy, c);
+        tri(cx - h, cy + h * 4 / 10, cx - h * 4 / 10, cy, cx - h * 4 / 10, cy + h * 8 / 10, c);
+        break;
+    case IC_STAR: case IC_STAR_O: {
+        int p[20], i;
+        for (i = 0; i < 10; i++) {
+            int r = (i & 1) ? h * 45 / 100 : h;
+            /* sin/cos of 36-degree steps, from the top, times 1000 */
+            static const int sn[10] = { 0, 588, 951, 951, 588, 0, -588, -951, -951, -588 };
+            static const int cs[10] = { -1000, -809, -309, 309, 809, 1000, 809, 309, -309, -809 };
+            p[i * 2] = TOFX(cx) + TOFX(r) * sn[i] / 1000;
+            p[i * 2 + 1] = TOFX(cy) + TOFX(r) * cs[i] / 1000 + TOFX(h) / 10;
+        }
+        rg_poly(&R, p, 10, c, 255);
+        if (kind == IC_STAR_O) {
+            for (i = 0; i < 10; i++) {
+                p[i * 2] = TOFX(cx) + (p[i * 2] - TOFX(cx)) * 6 / 10;
+                p[i * 2 + 1] = TOFX(cy) + TOFX(h) / 10 + (p[i * 2 + 1] - TOFX(cy) - TOFX(h) / 10) * 6 / 10;
+            }
+            rg_poly(&R, p, 10, C_BG, 255);
+        }
+        break;
+    }
+    case IC_VOL: {
+        int p[12];
+        p[0] = TOFX(cx - h); p[1] = TOFX(cy - h * 3 / 10); p[2] = TOFX(cx - h * 5 / 10); p[3] = TOFX(cy - h * 3 / 10);
+        p[4] = TOFX(cx); p[5] = TOFX(cy - h * 8 / 10); p[6] = TOFX(cx); p[7] = TOFX(cy + h * 8 / 10);
+        p[8] = TOFX(cx - h * 5 / 10); p[9] = TOFX(cy + h * 3 / 10); p[10] = TOFX(cx - h); p[11] = TOFX(cy + h * 3 / 10);
+        rg_poly(&R, p, 6, c, 255);
+        {
+            int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+            R.cx0 = cx + h / 6; R.cy0 = oy1 ? oy0 : 0; R.cx1 = ox1 ? ox1 : W; R.cy1 = oy1 ? oy1 : H;
+            rg_ring(&R, TOFX(cx), TOFX(cy), TOFX(h * 6 / 10), TOFX(t), c, 255);
+            R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+        }
+        break;
+    }
+    case IC_PLUS: line(cx - h * 7 / 10, cy, cx + h * 7 / 10, cy, t * 13 / 10, c); line(cx, cy - h * 7 / 10, cx, cy + h * 7 / 10, t * 13 / 10, c); break;
+    case IC_DOTS: disc(cx - h * 7 / 10, cy, t, c, 255); disc(cx, cy, t, c, 255); disc(cx + h * 7 / 10, cy, t, c, 255); break;
+    case IC_SEARCH:
+        rg_ring(&R, TOFX(cx - h / 6), TOFX(cy - h / 6), TOFX(h * 5 / 10), TOFX(t), c, 255);
+        line(cx + h * 3 / 10, cy + h * 3 / 10, cx + h * 8 / 10, cy + h * 8 / 10, t, c);
+        break;
+    case IC_GEAR: {
+        int i;
+        static const int sx[8] = { 0, 707, 1000, 707, 0, -707, -1000, -707 }, sy[8] = { -1000, -707, 0, 707, 1000, 707, 0, -707 };
+        for (i = 0; i < 8; i++) disc(cx + h * 75 * sx[i] / 100000, cy + h * 75 * sy[i] / 100000, t * 13 / 10, c, 255);
+        disc(cx, cy, h * 7 / 10, c, 255);
+        disc(cx, cy, h * 3 / 10, C_BG, 255);
+        break;
+    }
+    case IC_LIST:
+        line(cx - h * 8 / 10, cy - h * 6 / 10, cx + h * 4 / 10, cy - h * 6 / 10, t, c);
+        line(cx - h * 8 / 10, cy, cx + h * 4 / 10, cy, t, c);
+        line(cx - h * 8 / 10, cy + h * 6 / 10, cx, cy + h * 6 / 10, t, c);
+        line(cx + h * 6 / 10, cy + h * 2 / 10, cx + h * 6 / 10, cy + h, t, c);
+        line(cx + h * 2 / 10, cy + h * 6 / 10, cx + h, cy + h * 6 / 10, t, c);
+        break;
+    case IC_RADIO:
+        rg_rrect(&R, TOFX(cx - h * 9 / 10), TOFX(cy - h * 2 / 10), TOFX(cx + h * 9 / 10), TOFX(cy + h * 8 / 10), TOFX(t), c, 255);
+        rg_rrect(&R, TOFX(cx - h * 9 / 10 + t), TOFX(cy - h * 2 / 10 + t), TOFX(cx + h * 9 / 10 - t), TOFX(cy + h * 8 / 10 - t), TOFX(t / 2), C_BG, 255);
+        line(cx - h * 4 / 10, cy - h * 2 / 10, cx + h * 6 / 10, cy - h * 8 / 10, t, c);
+        disc(cx - h * 4 / 10, cy + h * 3 / 10, t * 12 / 10, c, 255);
+        line(cx + h / 10, cy + h * 3 / 10, cx + h * 5 / 10, cy + h * 3 / 10, t, c);
+        break;
+    case IC_BARS:
+        line(cx - h * 8 / 10, cy + h * 8 / 10, cx - h * 8 / 10, cy + h * 1 / 10, t * 12 / 10, c);
+        line(cx - h * 3 / 10, cy + h * 8 / 10, cx - h * 3 / 10, cy - h * 6 / 10, t * 12 / 10, c);
+        line(cx + h * 2 / 10, cy + h * 8 / 10, cx + h * 2 / 10, cy - h * 1 / 10, t * 12 / 10, c);
+        line(cx + h * 7 / 10, cy + h * 8 / 10, cx + h * 7 / 10, cy - h * 8 / 10, t * 12 / 10, c);
+        break;
+    case IC_CHEV: line(cx - h / 4, cy - h / 2, cx + h / 4, cy, t, c); line(cx + h / 4, cy, cx - h / 4, cy + h / 2, t, c); break;
+    case IC_CHECK: line(cx - h / 2, cy, cx - h / 8, cy + h * 4 / 10, t, c); line(cx - h / 8, cy + h * 4 / 10, cx + h * 6 / 10, cy - h * 5 / 10, t, c); break;
+    case IC_X: line(cx - h / 2, cy - h / 2, cx + h / 2, cy + h / 2, t, c); line(cx + h / 2, cy - h / 2, cx - h / 2, cy + h / 2, t, c); break;
+    }
+}
+
+/* ---- what can be touched ---------------------------------------------------- */
+
+enum {
+    H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
+    H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL
+};
+struct Hit { int x0, y0, x1, y1, id, arg, drag; };
+static struct Hit hits[400];
+static int nhits;
+
+static void hit_add(int x0, int y0, int x1, int y1, int id, int arg, int drag)
+{
+    if (nhits >= 400) return;
+    hits[nhits].x0 = x0; hits[nhits].y0 = y0; hits[nhits].x1 = x1; hits[nhits].y1 = y1;
+    hits[nhits].id = id; hits[nhits].arg = arg; hits[nhits].drag = drag;
+    nhits++;
+}
+
+static const struct Hit *hit_at(int x, int y)
+{
+    int i;
+    for (i = nhits - 1; i >= 0; i--)         /* the last drawn is on top */
+        if (x >= hits[i].x0 && x < hits[i].x1 && y >= hits[i].y0 && y < hits[i].y1) return &hits[i];
+    return NULL;
+}
+
+/* ---- sheets: a panel that slides up with a list of choices --------------------- */
+
+enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD };
+static int sheet, sheet_arg;
+struct SheetItem { char label[96]; int act; int check; };
+static struct SheetItem sitems[72];
+static int nsitems;
+static char sheet_title[160];
+enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
+       A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR };
+
+static void sadd(const char *label, int act, int check)
+{
+    if (nsitems >= 72) return;
+    aw_strlcpy(sitems[nsitems].label, label, sizeof(sitems[0].label));
+    sitems[nsitems].act = act;
+    sitems[nsitems].check = check;
+    nsitems++;
+}
+
+static int list_count(void) { return mtab == 0 ? pl.n : mtab == 1 ? nstations : favs.n; }
+static const char *row_loc(int k) { return mtab == 0 ? pl.it[k].loc : mtab == 1 ? stations[k].url : favs.it[k].loc; }
+static const char *row_name(int k) { return mtab == 0 ? pl.it[k].name : mtab == 1 ? stations[k].name : favs.it[k].name; }
+
+static void sheet_open(int kind, int arg)
+{
+    sheet = kind;
+    sheet_arg = arg;
+    nsitems = 0;
+    scroll[NSCR + 2] = scroll[NSCR + 2];        /* (lists keep their place) */
+    if (kind == SH_ROW) {
+        int fav = pl_find(&favs, row_loc(arg)) >= 0;
+        aw_strlcpy(sheet_title, row_name(arg), sizeof(sheet_title));
+        sadd("Play", A_PLAY, -1);
+        if (mtab != 0) sadd("Add to the playlist", A_TO_PL, -1);
+        sadd(fav ? "Remove from the favourites" : "Add to the favourites", fav ? A_FAV_REM : A_FAV_ADD, -1);
+        if (mtab == 0) sadd("Remove from the playlist", A_PL_REM, -1);
+    } else if (kind == SH_SKIN) {
+        int i;
+        aw_strlcpy(sheet_title, "Winamp skin", sizeof(sheet_title));
+        sadd("None (AmiWave's own look)", A_SKIN_NONE, !app.skin[0]);
+        skin_scan();
+        for (i = 0; i < nskins && nsitems < 70; i++) {
+            char t[96];
+            long l = (long)strlen(skin_list[i]);
+            aw_utf8_to_latin1(t, (const unsigned char *)skin_list[i], l, sizeof(t));
+            if (l > 4 && t[strlen(t) - 4] == '.') t[strlen(t) - 4] = 0;
+            sadd(t, A_SKIN0 + i, !strcmp(app.skin, skin_list[i]));
+        }
+    } else if (kind == SH_ADD) {
+        aw_strlcpy(sheet_title, "Add to the playlist", sizeof(sheet_title));
+#ifdef AW_IOS
+        sadd("The music in AmiWave's folder (Files app)", A_ADD_DEVICE, -1);
+#else
+        sadd("The music on this device", A_ADD_DEVICE, -1);
+#endif
+        sadd("A stream address (http://...)", A_ADD_URL, -1);
+        if (pl.n) sadd("Clear the playlist", A_PL_CLEAR, -1);
+    } else if (kind == SH_ABOUT) {
+        aw_strlcpy(sheet_title, "AmiWave Mobile " AW_VERSION, sizeof(sheet_title));
+    }
+}
+
+static void list_play(int k);
+static int screen_music_radio(void) { screen = SCR_MUSIC; mtab = 1; return 0; }
+static void radio_list_new(void) { scroll[NSCR + 1] = 0; }
+
+static void sheet_act(int act)
+{
+    int k = sheet_arg;
+    sheet = SH_NONE;
+    switch (act) {
+    case A_PLAY: list_play(k); break;
+    case A_TO_PL:
+        if (pl_find(&pl, row_loc(k)) < 0) { pl_add(&pl, row_loc(k), row_name(k)); list_save(&pl, "playlist.m3u"); }
+        set_note("Added to the playlist");
+        break;
+    case A_FAV_ADD:
+        pl_add(&favs, row_loc(k), row_name(k));
+        list_save(&favs, "favourites.m3u");
+        set_note("Added to the favourites");
+        break;
+    case A_FAV_REM: {
+        int f = pl_find(&favs, row_loc(k));
+        if (f >= 0) { pl_remove(&favs, f); list_save(&favs, "favourites.m3u"); }
+        set_note("Removed from the favourites");
+        break;
+    }
+    case A_PL_REM:
+        if (k >= 0 && k < pl.n) {
+            pl_remove(&pl, k);
+            if (app.cur > k) app.cur--;
+            else if (app.cur == k) app.cur = -1;
+            list_save(&pl, "playlist.m3u");
+        }
+        break;
+    case A_SKIN_NONE: set_skin(""); break;
+    case A_ADD_DEVICE: open_files(1); break;
+    case A_ADD_URL: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
+    case A_PL_CLEAR: pl.n = 0; app.cur = -1; list_save(&pl, "playlist.m3u"); break;
+    default:
+        if (act >= A_SKIN0 && act < A_SKIN0 + MAX_SKINS) set_skin(skin_list[act - A_SKIN0]);
+        break;
+    }
+}
+
+static void draw_sheet(void)
+{
+    int i, rowh = DP(56), pad = DP(16), top, y, hdr = DP(56);
+    int n = nsitems, maxh = H * 7 / 10, h;
+    box(0, 0, W, H, 0, 0, 150);                                 /* the dimmed screen */
+    hit_add(0, 0, W, H, H_SHEETBG, 0, 0);
+    if (sheet == SH_ABOUT) {
+        static const char *const lines[] = {
+            "Internet radio and MP3 player, from the Amiga.",
+            "MP3 decoding: libmad. Radio directory:",
+            "radio-browser.info. Winamp 2.x skins.",
+            "",
+            "github.com/DarrenHD23/AmiWave-Mobile",
+        };
+        h = hdr + DP(22) * 5 + pad * 2 + inset_bot;
+        top = H - h;
+        box(0, top, W, H + DP(24), DP(24), C_SURF, 255);
+        hit_add(0, top, W, H, H_NONE, 0, 0);
+        text(pad + inset_side, top + DP(20), sheet_title, 1, 20, C_TEXT, W - 2 * pad);
+        for (i = 0; i < 5; i++) text(pad + inset_side, top + hdr + DP(4) + i * DP(22), lines[i], 0, 15, C_DIM, W - 2 * pad);
+        return;
+    }
+    h = hdr + n * rowh + pad + inset_bot;
+    if (h > maxh) h = maxh;
+    top = H - h;
+    box(inset_side, top, W - inset_side, H + DP(24), DP(24), C_SURF, 255);
+    hit_add(0, top, W, H, H_NONE, 0, 0);
+    box(W / 2 - DP(18), top + DP(8), W / 2 + DP(18), top + DP(12), DP(2), C_LINE, 255);
+    text(pad + inset_side, top + DP(22), sheet_title, 1, 17, C_TEXT, W - 2 * pad - 2 * inset_side);
+    {
+        int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, sc = scroll[NSCR + 2 + 0] * 0;
+        int area_y0 = top + hdr, area_y1 = H - inset_bot;
+        static int sheet_scroll;
+        int total = n * rowh;
+        if (total > area_y1 - area_y0) {
+            scroll_max[NSCR] = total - (area_y1 - area_y0);
+            if (sheet_scroll > scroll_max[NSCR]) sheet_scroll = scroll_max[NSCR];
+            if (sheet_scroll < 0) sheet_scroll = 0;
+            sc = sheet_scroll;
+            hit_add(0, area_y0, W, area_y1, H_SCROLL, NSCR, 1);
+            scroll[NSCR] = sheet_scroll;
+        }
+        R.cx0 = 0; R.cy0 = area_y0; R.cx1 = W; R.cy1 = area_y1;
+        for (i = 0, y = area_y0 - sc; i < n; i++, y += rowh) {
+            if (y + rowh < area_y0 || y > area_y1) continue;
+            if (sitems[i].check > 0) icon(IC_CHECK, inset_side + pad + DP(10), y + rowh / 2, DP(20), C_ACC);
+            text(inset_side + pad + DP(32), y + (rowh - rf_height(font(0, 16))) / 2, sitems[i].label, 0, 16,
+                 sitems[i].act == A_PL_REM || sitems[i].act == A_PL_CLEAR || sitems[i].act == A_FAV_REM ? RGB(0xFF, 0x8C, 0x8C) : C_TEXT,
+                 W - 2 * pad - DP(40) - 2 * inset_side);
+            if (i < n - 1) box(inset_side + pad + DP(32), y + rowh - 1, W - inset_side - pad, y + rowh, 0, C_LINE, 255);
+            hit_add(0, y > area_y0 ? y : area_y0, W, y + rowh < area_y1 ? y + rowh : area_y1, H_SHEETROW, i, 0);
+        }
+        R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+        (void)sheet_scroll;
+    }
+}
+
+/* ---- the visualiser -------------------------------------------------------------- */
+
+static void cv_rect(void *c, int x0, int y0, int x1, int y1, uint32_t col, int a) { rg_rrect((struct RBuf *)c, x0, y0, x1, y1, 0, col, a); }
+static void cv_rrect(void *c, int x0, int y0, int x1, int y1, int r, uint32_t col, int a) { rg_rrect((struct RBuf *)c, x0, y0, x1, y1, r, col, a); }
+static void cv_disc(void *c, int x, int y, int r, uint32_t col, int a) { rg_disc((struct RBuf *)c, x, y, r, col, a); }
+static void cv_ring(void *c, int x, int y, int r, int t, uint32_t col, int a) { rg_ring((struct RBuf *)c, x, y, r, t, col, a); }
+static void cv_line(void *c, int x0, int y0, int x1, int y1, int t, uint32_t col, int a)
+{
+    int rad = t / 2 < FX / 2 ? FX / 2 : t / 2;
+    rg_capsule((struct RBuf *)c, x0, y0, x1, y1, rad, col, a);
+}
+static void cv_poly(void *c, const int *p, int n, uint32_t col, int a) { rg_poly((struct RBuf *)c, p, n, col, a); }
+
+#define NSTYLES VIZ_STYLES          /* 0: AmiWave's LED wall, 1..18 the others */
+
+static const char *style_name(int s) { return s == 0 ? "LED spectrum" : viz_style_names[s]; }
+
+/* the visualiser in the box x, y, w, h */
+static void draw_vis(int style, int x, int y, int w, int h)
+{
+    const struct Theme *t = &themes[app.theme];
+    int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+    R.cx0 = x; R.cy0 = y; R.cx1 = x + w; R.cy1 = y + h;
+    if (style == 0) {
+        int cols = 32, rows = 18, gap = w / 160 + 1, cw, ch, c, r;
+        cw = (w - gap * (cols - 1)) / cols;
+        ch = (h - gap * (rows - 1)) / rows;
+        if (cw < 2) cw = 2;
+        if (ch < 2) ch = 2;
+        for (c = 0; c < cols; c++) {
+            long lv = vis.level[c] * rows / (vis.nrows * 256L), pk = vis.peak[c] * rows / (vis.nrows * 256L);
+            int cx = x + c * (cw + gap) + (w - cols * (cw + gap) + gap) / 2;
+            for (r = 0; r < rows; r++) {
+                int cy = y + h - (r + 1) * (ch + gap) + gap;
+                int k = r * 5 / rows;
+                rgb_t col;
+                if (r < lv) col = trgb(t->grad[4 - k]);
+                else if (r == pk && pk > 0) col = trgb(t->peak);
+                else col = mixc(C_BG, trgb(t->grad[4 - k]), 30);
+                box(cx, cy, cx + cw, cy + ch, ch / 4, col, 255);
+            }
+        }
+    } else {
+        struct VizCanvas cv;
+        struct VizColours vc;
+        cv.ctx = &R; cv.rect = cv_rect; cv.rrect = cv_rrect; cv.disc = cv_disc; cv.ring = cv_ring;
+        cv.line = cv_line; cv.poly = cv_poly; cv.text = NULL;
+        vc.grad = t->grad;
+        vc.cap = trgb(t->peak);
+        viz_draw(&viz, &cv, style, x, y, w, h, &vc, vis_window);
+    }
+    R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+}
+
+/* ---- the tab bar -------------------------------------------------------------- */
+
+static int tabbar_h(void) { return DP(62) + inset_bot; }
+
+static void draw_tabbar(void)
+{
+    static const char *const names[5] = { "Player", "Music", "Radio", "Visuals", "Settings" };
+    static const int icons[5] = { IC_PLAY, IC_LIST, IC_RADIO, IC_BARS, IC_GEAR };
+    int i, y0 = H - tabbar_h(), tw = (W - 2 * inset_side - DP(12)) / 5;
+    box(0, y0, W, H, 0, mixc(C_BG, 0xFFFFFF, 10), 255);
+    box(0, y0, W, y0 + 1, 0, C_LINE, 255);
+    for (i = 0; i < 5; i++) {
+        int on = (i == 0 && screen == SCR_PLAYER) || (i == 1 && screen == SCR_MUSIC && mtab != 1) ||
+                 (i == 2 && screen == SCR_MUSIC && mtab == 1) || (i == 3 && screen == SCR_VIS) || (i == 4 && screen == SCR_SETTINGS);
+        int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw;
+        rgb_t c = on ? C_ACC : C_DIM;
+        if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
+        icon(icons[i], (x0 + x1) / 2, y0 + DP(23), DP(22), c);
+        text_c(x0, x1, y0 + DP(45), names[i], 1, 11, c);
+        hit_add(x0, y0, x1, H, H_TAB, i, 0);
+    }
+}
+
+/* ---- the screens ------------------------------------------------------------------ */
+
+static void fmt_time(char *b, unsigned long ms)
+{
+    unsigned long s = ms / 1000;
+    if (s >= 3600) sprintf(b, "%lu:%02lu:%02lu", s / 3600, s / 60 % 60, s % 60);
+    else sprintf(b, "%lu:%02lu", s / 60, s % 60);
+}
+
+static int seek_pos(void)              /* 0..1000, -1 none */
+{
+    if (ps.stream || !ps.duration_ms || (ps.state != PS_PLAYING && ps.state != PS_PAUSED)) return -1;
+    if (seeking || seek_show > 0) return seek_pm;
+    return (int)((unsigned long long)ps.elapsed_ms * 1000 / ps.duration_ms);
+}
+
+static int fav_now(void)
+{
+    return app.cur >= 0 && app.cur < pl.n && pl_find(&favs, pl.it[app.cur].loc) >= 0;
+}
+
+static int is_playing(void) { return ps.state == PS_PLAYING || ps.state == PS_CONNECTING || ps.state == PS_BUFFERING; }
+
+static void slider(int x0, int x1, int cy, int pm, rgb_t c, int thick, int knob, int id)
+{
+    int kx = x0 + (int)((long)(x1 - x0) * (pm < 0 ? 0 : pm) / 1000);
+    box(x0, cy - thick / 2, x1, cy + thick / 2 + 1, thick / 2, C_SURF2, 255);
+    if (pm >= 0) {
+        box(x0, cy - thick / 2, kx, cy + thick / 2 + 1, thick / 2, c, 255);
+        disc(kx, cy, knob, 0xFFFFFF, 255);
+    }
+    hit_add(x0 - DP(12), cy - DP(22), x1 + DP(12), cy + DP(22), id, 0, 1);
+}
+
+/* the round transport buttons: previous, play/pause, next, with shuffle
+   and repeat at the sides; across x0..x1, centred on cy */
+static void transport(int x0, int x1, int cy, int big)
+{
+    int mid = (x0 + x1) / 2, rp = DP(big / 2), rs = DP(big * 36 / 100), gap = DP(10);
+    int px = mid - rp - gap - rs, nx = mid + rp + gap + rs;
+    int pi = ps.state == PS_PLAYING && ps.stream ? IC_STOP : is_playing() ? IC_PAUSE : IC_PLAY;
+    disc(mid, cy + DP(6), rp, C_ACC, 60);
+    disc(mid, cy, rp, C_ACC, 255);
+    icon(pi, mid + (pi == IC_PLAY ? DP(3) : 0), cy, DP(big * 4 / 10), C_ONACC);
+    hit_add(mid - rp, cy - rp, mid + rp, cy + rp, H_PLAY, 0, 0);
+    disc(px, cy, rs, C_SURF2, 255);
+    icon(IC_PREV, px, cy, DP(big * 3 / 10), C_TEXT);
+    hit_add(px - rs, cy - rs, px + rs, cy + rs, H_PREV, 0, 0);
+    disc(nx, cy, rs, C_SURF2, 255);
+    icon(IC_NEXT, nx, cy, DP(big * 3 / 10), C_TEXT);
+    hit_add(nx - rs, cy - rs, nx + rs, cy + rs, H_NEXT, 0, 0);
+    {
+        int sx = (x0 + px - rs) / 2, rx = (x1 + nx + rs) / 2, r = DP(22);
+        icon(IC_SHUF, sx, cy, DP(24), app.shuffle ? C_ACC : C_DIM);
+        hit_add(sx - r, cy - r, sx + r, cy + r, H_SHUF, 0, 0);
+        icon(IC_REP, rx, cy, DP(24), app.repeat ? C_ACC : C_DIM);
+        hit_add(rx - r, cy - r, rx + r, cy + r, H_REP, 0, 0);
+    }
+}
+
+static void now_texts(const char **title, const char **artist)
+{
+    static char t[AW_STR], a[AW_STR * 2];
+    const char *name = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].name : "";
+    aw_strlcpy(t, ps.title[0] ? ps.title : name[0] ? name : "AmiWave", sizeof(t));
+    a[0] = 0;
+    if (ps.state == PS_ERROR || ps.message[0]) aw_strlcpy(a, ps.message, sizeof(a));
+    else if (ps.artist[0]) aw_strlcpy(a, ps.artist, sizeof(a));
+    else if (!pl.n) aw_strlcpy(a, "Add music under Music, or pick a station under Radio", sizeof(a));
+    else if (ps.state == PS_STOPPED) aw_strlcpy(a, "Press play", sizeof(a));
+    *title = t;
+    *artist = a;
+}
+
+static void chip(int *x, int y, const char *s)
+{
+    int w = textw(s, 1, 12) + DP(20);
+    box(*x, y, *x + w, y + DP(26), DP(13), C_SURF2, 255);
+    text_c(*x, *x + w, y + DP(13), s, 1, 12, RGB(0xC9, 0xC6, 0xDA));
+    *x += w + DP(8);
+}
+
+static void draw_player_info(int x0, int x1, int *y)
+{
+    const char *title, *artist;
+    char c1[32], c2[32];
+    int cx = x0;
+    now_texts(&title, &artist);
+    text(x0, *y, title, 1, 24, C_TEXT, x1 - x0);
+    *y += DP(32);
+    text(x0, *y, artist, 0, 15, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : RGB(0xB9, 0xB4, 0xD0), x1 - x0);
+    *y += DP(26);
+    if (ps.state == PS_PLAYING || ps.state == PS_PAUSED) {
+        if (ps.stream) chip(&cx, *y, "LIVE");
+        if (ps.bitrate) { sprintf(c1, "MP3 \xb7 %lu kbps", ps.bitrate); chip(&cx, *y, c1); }
+        if (ps.rate) { sprintf(c2, "%lu.%lu kHz", ps.rate / 1000, ps.rate % 1000 / 100); chip(&cx, *y, c2); }
+        if (ps.stream && ps.net_kb) { sprintf(c1, "%ld KB ahead", ps.net_kb); chip(&cx, *y, c1); }
+    } else if (ps.state == PS_CONNECTING) chip(&cx, *y, "Connecting...");
+    else if (ps.state == PS_BUFFERING) chip(&cx, *y, "Buffering...");
+    *y += DP(38);
+}
+
+static void draw_seek(int x0, int x1, int *y)
+{
+    char e[16], d[16];
+    int pos = seek_pos();
+    slider(x0, x1, *y + DP(10), pos, C_ACC, DP(6), DP(10), H_SEEK);
+    if (ps.state == PS_PLAYING || ps.state == PS_PAUSED) {
+        unsigned long el = (seeking || seek_show > 0) && ps.duration_ms ? ps.duration_ms * (unsigned long)seek_pm / 1000 : ps.elapsed_ms;
+        fmt_time(e, el);
+        if (ps.duration_ms && !ps.stream) fmt_time(d, ps.duration_ms); else strcpy(d, ps.stream ? "LIVE" : "");
+        text(x0, *y + DP(24), e, 0, 13, RGB(0xB9, 0xB4, 0xD0), 0);
+        text(x1 - textw(d, 0, 13), *y + DP(24), d, 0, 13, RGB(0xB9, 0xB4, 0xD0), 0);
+    }
+    *y += DP(46);
+}
+
+static void draw_volume(int x0, int x1, int cy)
+{
+    icon(IC_VOL, x0 + DP(11), cy, DP(22), RGB(0xB9, 0xB4, 0xD0));
+    slider(x0 + DP(36), x1 - DP(52), cy, app.volume * 1000 / 64, C_ACC2, DP(4), DP(9), H_VOL);
+    icon(fav_now() ? IC_STAR : IC_STAR_O, x1 - DP(20), cy, DP(24), RGB(0xFF, 0xD1, 0x66));
+    hit_add(x1 - DP(44), cy - DP(22), x1, cy + DP(22), H_FAV, 0, 0);
+}
+
+static void draw_skin_player(int y0, int y1);
+
+static void draw_player(void)
+{
+    int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad;
+    int bottom = H - tabbar_h();
+    int land = W > H;
+    if (skin_mode) { draw_skin_player(inset_top, bottom); return; }
+    if (!land) {
+        int vh;
+        text(x0, y, "Ami", 1, 22, C_TEXT, 0);
+        text(x0 + textw("Ami", 1, 22), y, "Wave", 1, 22, C_ACC, 0);
+        y += DP(40);
+        /* what's under the visualiser needs about 300 dp: it gets the rest */
+        vh = bottom - y - DP(330);
+        if (vh > W) vh = W;
+        if (vh < DP(150)) vh = DP(150);
+        box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+        text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), x1 - x0 - DP(60));
+        draw_vis(app.mode, x0 + DP(8), y + DP(34), x1 - x0 - DP(8), vh - DP(44));
+        hit_add(x0, y, x1, y + vh, H_VIS, 0, 1);
+        y += vh + DP(6);
+        text_c(x0, x1, y + DP(8), "Swipe or tap the picture for another visualiser", 0, 12, C_DIM);
+        y += DP(26);
+        draw_player_info(x0, x1, &y);
+        draw_seek(x0, x1, &y);
+        transport(x0 - DP(8), x1 + DP(8), y + DP(44), 84);
+        y += DP(102);
+        draw_volume(x0, x1, y + DP(16));
+    } else {
+        /* sideways: the visualiser on the left, the rest on the right */
+        int mid = W * 52 / 100, ry = inset_top + DP(16);
+        box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+        text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), mid - x0);
+        draw_vis(app.mode, x0 + DP(10), inset_top + DP(44), mid - x0 - DP(30), bottom - inset_top - DP(66));
+        hit_add(x0, inset_top, mid, bottom, H_VIS, 0, 1);
+        x0 = mid + DP(10);
+        draw_player_info(x0, x1, &ry);
+        draw_seek(x0, x1, &ry);
+        transport(x0, x1, ry + DP(34), 70);
+        ry += DP(80);
+        draw_volume(x0, x1, ry + DP(10));
+    }
+}
+
+/* the skin, as big as the width allows, and big buttons under it */
+static void draw_skin_player(int y0, int y1)
+{
+    struct SkinState s;
+    struct SkinRect r[SKW_MAX_RECTS];
+    int w = skin_w(), h = skin_hh(), area = y1 - y0 - DP(110);
+    long dw = W - 2 * inset_side, dh = dw * h / w;
+    if (dh > area) { dh = area; dw = dh * w / h; }
+    if (!ensure_fb(w, h)) return;
+    skin_state(&s);
+    skinwin_draw(&skw, &s, fb, w, h, r, 1);
+    sk_dst.w = (int)dw; sk_dst.h = (int)dh;
+    sk_dst.x = (W - sk_dst.w) / 2; sk_dst.y = y0 + DP(6);
+    blit_scaled(fb, w, h, &sk_dst);
+    hit_add(sk_dst.x, sk_dst.y, sk_dst.x + sk_dst.w, sk_dst.y + sk_dst.h, H_SKIN, 0, 1);
+    transport(inset_side + DP(12), W - inset_side - DP(12), sk_dst.y + sk_dst.h + (y1 - sk_dst.y - sk_dst.h) / 2, 76);
+}
+
+static void header(const char *title, int *y, int with_add)
+{
+    int pad = DP(20) + inset_side;
+    text(pad, *y, title, 1, 28, C_TEXT, W / 2);
+    if (with_add) {
+        int bw = DP(92), x1 = W - DP(16) - inset_side;
+        box(x1 - bw, *y - DP(2), x1, *y + DP(42), DP(22), C_ACC, 255);
+        icon(IC_PLUS, x1 - bw + DP(24), *y + DP(20), DP(18), C_ONACC);
+        text(x1 - bw + DP(40), *y + DP(9), with_add == 2 ? "Find" : "Add", 1, 15, C_ONACC, 0);
+        hit_add(x1 - bw, *y - DP(2), x1, *y + DP(42), H_ADD, 0, 0);
+    }
+    *y += DP(52);
+}
+
+static void list_play(int k)
+{
+    if (k < 0 || k >= list_count()) return;
+    if (mtab == 0) play_index(k);
+    else {
+        const char *loc = row_loc(k), *nm = row_name(k);
+        int i = pl_find(&pl, loc);
+        if (i < 0) { pl_add(&pl, loc, nm); i = pl.n - 1; list_save(&pl, "playlist.m3u"); }
+        play_index(i);
+    }
+}
+
+static int filter_ok(int k)
+{
+    char lo[AW_STR];
+    if (mtab != 0 || !filter[0]) return 1;
+    aw_strlcpy(lo, pl.it[k].name, sizeof(lo));
+    return aw_stristr(lo, filter) != NULL;
+}
+
+static void draw_music(void)
+{
+    static const char *const segs[3] = { "Playlist", "Radio", "Favourites" };
+    int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = DP(64), sc;
+    int bottom = H - tabbar_h(), mini = app.cur >= 0 && app.cur < pl.n;
+    int sw = (W - 2 * pad - DP(8)) / 3, ly0, ly1, total = 0, idx = NSCR + mtab;
+    header(mtab == 1 ? "Radio" : "Music", &y, mtab == 2 ? 0 : mtab == 1 ? 2 : 1);
+    box(pad, y, W - pad, y + DP(48), DP(14), C_SURF, 255);
+    for (i = 0; i < 3; i++) {
+        int x0 = pad + DP(4) + i * sw;
+        if (i == mtab) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
+        text_c(x0, x0 + sw, y + DP(24), segs[i], 1, 15, i == mtab ? 0xFFFFFF : C_DIM);
+        hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, i, 0);
+    }
+    y += DP(58);
+    if (mtab != 2) {       /* the search box */
+        const char *shown = mtab == 0 ? (filter[0] ? filter : "Search the playlist") :
+                            (radio_what[0] && !radio_th ? radio_what : "Search 40,000 stations");
+        box(pad, y, W - pad, y + DP(44), DP(12), C_SURF, 255);
+        icon(IC_SEARCH, pad + DP(22), y + DP(22), DP(18), C_DIM);
+        text(pad + DP(42), y + DP(12), shown, 0, 16, (mtab == 0 && filter[0]) || (mtab == 1 && radio_what[0]) ? C_TEXT : C_DIM, W - 2 * pad - DP(84));
+        if ((mtab == 0 && filter[0]) || (mtab == 1 && radio_what[0] && !radio_th)) {
+            icon(IC_X, W - pad - DP(22), y + DP(22), DP(16), C_DIM);
+            hit_add(W - pad - DP(44), y, W - pad, y + DP(44), H_SEARCH, 1, 0);
+            hit_add(pad, y, W - pad - DP(44), y + DP(44), H_SEARCH, 0, 0);
+        } else hit_add(pad, y, W - pad, y + DP(44), H_SEARCH, 0, 0);
+        y += DP(52);
+    }
+    if (mtab == 1 && (radio_th || !nstations)) {
+        text(pad + DP(4), y, radio_msg, 0, 14, C_DIM, W - 2 * pad);
+        y += DP(26);
+    }
+    ly0 = y;
+    ly1 = bottom - (mini ? DP(74) : 0);
+    sc = scroll[idx];
+    {
+        int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, n = list_count(), row = 0;
+        static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
+        R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
+        hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
+        for (k = 0; k < n; k++) {
+            int ry, cur;
+            char sub[160], mark[8];
+            const char *nm;
+            if (!filter_ok(k)) continue;
+            ry = ly0 + row * rowh - sc;
+            row++;
+            if (ry + rowh < ly0 || ry > ly1) continue;
+            cur = app.cur >= 0 && app.cur < pl.n && !strcmp(row_loc(k), pl.it[app.cur].loc);
+            if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 26), 255);
+            if (mtab == 0) sprintf(mark, "%d", k + 1);
+            else strcpy(mark, mtab == 1 ? "R" : "\xa4");
+            box(pad, ry + DP(10), pad + DP(44), ry + DP(54), DP(10), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
+            text_c(pad, pad + DP(44), ry + DP(32), mark, 1, 14, C_BG);
+            nm = row_name(k);
+            sub[0] = 0;
+            if (mtab == 1) {
+                if (stations[k].bitrate) sprintf(sub, "MP3 %d kbps%s%s", stations[k].bitrate, stations[k].country[0] ? " \xb7 " : "", stations[k].country);
+                else aw_strlcpy(sub, stations[k].country, sizeof(sub));
+            } else {
+                const char *loc = row_loc(k);
+                aw_strlcpy(sub, !aw_strnicmp(loc, "http", 4) ? "Stream" : !strncmp(loc, "content:", 8) ? "On this device" : "File", sizeof(sub));
+            }
+            {   /* "Artist - Title": the title on top, the artist under it */
+                const char *dash = strstr(nm, " - ");
+                char top[AW_STR];
+                if (dash && mtab != 1) {
+                    aw_strlcpy(top, dash + 3, sizeof(top));
+                    aw_strlcpy(sub, nm, sizeof(sub));
+                    if ((long)(dash - nm) < (long)sizeof(sub)) sub[dash - nm] = 0;
+                } else aw_strlcpy(top, nm, sizeof(top));
+                text(pad + DP(56), ry + DP(12), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, W - 2 * pad - DP(100));
+                text(pad + DP(56), ry + DP(35), sub, 0, 13, C_DIM, W - 2 * pad - DP(100));
+            }
+            icon(IC_DOTS, W - pad - DP(18), ry + rowh / 2, DP(18), C_DIM);
+            hit_add(pad, ry > ly0 ? ry : ly0, W - pad - DP(44), ry + rowh < ly1 ? ry + rowh : ly1, H_ROW, k, 0);
+            hit_add(W - pad - DP(44), ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_ROWMORE, k, 0);
+        }
+        total = row * rowh;
+        if (!row) {
+            const char *e = mtab == 0 ? (filter[0] ? "Nothing in the playlist matches" : "The playlist is empty: press Add") :
+                            mtab == 1 ? "" : "No favourites yet: the star on the player, or ... on a row";
+            text_c(pad, W - pad, ly0 + DP(40), e, 0, 15, C_DIM);
+        }
+        R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+    }
+    scroll_max[idx] = total > ly1 - ly0 ? total - (ly1 - ly0) : 0;
+    if (mini) {
+        const char *title, *artist;
+        int my0 = bottom - DP(70), my1 = bottom - DP(6), px0 = inset_side + DP(8), px1 = W - inset_side - DP(8);
+        char tm[40], e[16], d[16];
+        now_texts(&title, &artist);
+        box(px0, my0, px1, my1, DP(16), C_SURF2, 255);
+        draw_vis(0, px0 + DP(10), my0 + DP(10), DP(44), DP(44));
+        text(px0 + DP(64), my0 + DP(12), title, 1, 15, C_TEXT, px1 - px0 - DP(130));
+        fmt_time(e, ps.elapsed_ms);
+        if (ps.duration_ms && !ps.stream) { fmt_time(d, ps.duration_ms); snprintf(tm, sizeof(tm), "%s / %s", e, d); }
+        else snprintf(tm, sizeof(tm), "%s", ps.state == PS_STOPPED ? "Stopped" : e);
+        text(px0 + DP(64), my0 + DP(34), tm, 0, 13, RGB(0xB9, 0xB4, 0xD0), px1 - px0 - DP(130));
+        hit_add(px0, my0, px1 - DP(60), my1, H_MINI, 0, 0);
+        disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACC, 255);
+        icon(is_playing() ? (ps.stream ? IC_STOP : IC_PAUSE) : IC_PLAY, px1 - DP(34) + (is_playing() ? 0 : DP(2)), (my0 + my1) / 2, DP(20), C_ONACC);
+        hit_add(px1 - DP(60), my0, px1, my1, H_MINIPLAY, 0, 0);
+    }
+}
+
+static void draw_visuals(void)
+{
+    int pad = DP(16) + inset_side, y = inset_top + DP(16), s, cardh = DP(92), sc = scroll[SCR_VIS];
+    int ly0, ly1 = H - tabbar_h(), total;
+    int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+    int cols = W > H ? 2 : 1, cw = (W - 2 * pad - (cols - 1) * DP(10)) / cols;
+    header("Visualisers", &y, 0);
+    text(DP(20) + inset_side, y - DP(14), "Tap one to use it. Swipe the player's picture to go through them.", 0, 13, C_DIM, W - 2 * pad);
+    y += DP(14);
+    ly0 = y;
+    R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
+    hit_add(0, ly0, W, ly1, H_SCROLL, SCR_VIS, 1);
+    for (s = 0; s < NSTYLES; s++) {
+        int cx = pad + (s % cols) * (cw + DP(10)), cy = ly0 + (s / cols) * (cardh + DP(10)) - sc, on = s == app.mode;
+        if (cy + cardh < ly0 || cy > ly1) continue;
+        box(cx, cy, cx + cw, cy + cardh, DP(16), on ? C_ACC : C_LINE, 255);
+        box(cx + (on ? DP(2) : 1), cy + (on ? DP(2) : 1), cx + cw - (on ? DP(2) : 1), cy + cardh - (on ? DP(2) : 1), DP(15), on ? C_SURF2 : C_SURF, 255);
+        box(cx + DP(10), cy + DP(10), cx + DP(10) + DP(140), cy + cardh - DP(10), DP(10), mixc(C_BG, 0, 60), 255);
+        draw_vis(s, cx + DP(14), cy + DP(14), DP(132), cardh - DP(28));
+        text(cx + DP(162), cy + DP(22), style_name(s), 1, 16, C_TEXT, cw - DP(206));
+        disc(cx + cw - DP(22), cy + cardh / 2, DP(11), on ? C_ACC : C_LINE, 255);
+        if (!on) disc(cx + cw - DP(22), cy + cardh / 2, DP(9), C_SURF, 255);
+        hit_add(cx, cy > ly0 ? cy : ly0, cx + cw, cy + cardh < ly1 ? cy + cardh : ly1, H_VISCARD, s, 0);
+    }
+    R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+    total = (NSTYLES + cols - 1) / cols * (cardh + DP(10));
+    scroll_max[SCR_VIS] = total > ly1 - ly0 ? total - (ly1 - ly0) : 0;
+}
+
+static void toggle_row(int x0, int x1, int y, const char *label, int on, int arg, int last)
+{
+    int sw = DP(52), sh = DP(30), sx = x1 - sw, sy = y + (DP(50) - sh) / 2;
+    text(x0, y + DP(15), label, 0, 16, C_TEXT, x1 - x0 - sw - DP(10));
+    box(sx, sy, sx + sw, sy + sh, sh / 2, on ? C_ACC : C_SURF2, 255);
+    disc(on ? sx + sw - sh / 2 : sx + sh / 2, sy + sh / 2, sh / 2 - DP(3), 0xFFFFFF, 255);
+    if (!last) box(x0, y + DP(50) - 1, x1, y + DP(50), 0, C_LINE, 255);
+    hit_add(x0, y, x1, y + DP(50), H_TOGGLE, arg, 0);
+}
+
+static void draw_settings(void)
+{
+    int pad = DP(16) + inset_side, y0 = inset_top + DP(16), y, i, sc = scroll[SCR_SETTINGS];
+    int ly0, ly1 = H - tabbar_h(), x0 = pad, x1 = W - pad, in = DP(14);
+    int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+    header("Settings", &y0, 0);
+    ly0 = y0;
+    R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
+    hit_add(0, ly0, W, ly1, H_SCROLL, SCR_SETTINGS, 1);
+    y = ly0 - sc;
+
+    /* colours */
+    box(x0, y, x1, y + DP(118), DP(16), C_SURF, 255);
+    text(x0 + in, y + DP(14), "COLOURS", 1, 12, C_DIM, 0);
+    {
+        int sw = (x1 - x0 - 2 * in - 3 * DP(8)) / 4;
+        for (i = 0; i < NTHEMES; i++) {
+            int sx = x0 + in + i * (sw + DP(8)), sy = y + DP(38), k;
+            if (i == app.theme) box(sx - DP(3), sy - DP(3), sx + sw + DP(3), sy + DP(47), DP(14), 0xFFFFFF, 255);
+            for (k = 0; k < 5; k++) {       /* the theme's five colours as a strip */
+                int a = sx + k * sw / 5, b = sx + (k + 1) * sw / 5;
+                rg_rect(&R, a, sy, b - 1, sy + DP(44) - 1, trgb(themes[i].grad[k]), 255);
+            }
+            text_c(sx, sx + sw, sy + DP(60), themes[i].name, 1, 12, i == app.theme ? 0xFFFFFF : C_DIM);
+            hit_add(sx, sy, sx + sw, sy + DP(70), H_THEME, i, 0);
+        }
+    }
+    y += DP(130);
+
+    /* equaliser */
+    {
+        int eh = DP(218), cx, cy, bw;
+        box(x0, y, x1, y + eh, DP(16), C_SURF, 255);
+        text(x0 + in, y + DP(16), "EQUALISER", 1, 12, C_DIM, 0);
+        {
+            int sw = DP(52), sh = DP(30), sx = x1 - in - sw, sy = y + DP(8);
+            box(sx, sy, sx + sw, sy + sh, sh / 2, app.eq_on ? C_ACC : C_SURF2, 255);
+            disc(app.eq_on ? sx + sw - sh / 2 : sx + sh / 2, sy + sh / 2, sh / 2 - DP(3), 0xFFFFFF, 255);
+            hit_add(sx - DP(10), y, x1, y + DP(46), H_EQON, 0, 0);
+        }
+        cx = x0 + in; cy = y + DP(50);
+        for (i = 0; i < NEQ; i++) {
+            int w = textw(eq_name[i], 1, 13) + DP(24);
+            if (cx + w > x1 - in) { cx = x0 + in; cy += DP(40); }
+            box(cx, cy, cx + w, cy + DP(34), DP(17), i == app.eq_p && app.eq_on ? C_ACC2 : C_SURF2, 255);
+            text_c(cx, cx + w, cy + DP(17), eq_name[i], 1, 13, i == app.eq_p && app.eq_on ? RGB(6, 32, 42) : RGB(0xC9, 0xC6, 0xDA));
+            hit_add(cx, cy, cx + w, cy + DP(34), H_EQP, i, 0);
+            cx += w + DP(6);
+        }
+        cy += DP(48);
+        bw = (x1 - x0 - 2 * in) / 10;
+        for (i = 0; i < 10; i++) {
+            static const char *const f[10] = { "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+            int bx = x0 + in + i * bw + bw / 2, t0 = cy, t1 = cy + DP(70), ky = t0 + (t1 - t0) * (12 - app.eq_band[i]) / 24;
+            box(bx - DP(3), t0, bx + DP(3), t1, DP(3), C_SURF2, 255);
+            box(bx - DP(10), ky - DP(6), bx + DP(10), ky + DP(6), DP(6), app.eq_on ? C_ACC2 : C_DIM, 255);
+            text_c(bx - bw / 2, bx + bw / 2, t1 + DP(12), f[i], 0, 11, C_DIM);
+            hit_add(bx - bw / 2, t0 - DP(10), bx + bw / 2, t1 + DP(10), H_EQBAND, i, 1);
+        }
+        eh = cy + DP(100) - y;
+        y += eh + DP(12);
+    }
+
+    /* switches */
+    box(x0, y, x1, y + 4 * DP(50) + DP(8), DP(16), C_SURF, 255);
+    toggle_row(x0 + in, x1 - in, y + DP(4), "Shuffle", app.shuffle, 0, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(54), "Repeat the playlist", app.repeat, 1, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(104), "Move long titles", app.title_move, 2, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(154), "Keep the screen on", app.keep_on, 3, 1);
+    y += 4 * DP(50) + DP(20);
+
+    /* more */
+    box(x0, y, x1, y + 3 * DP(50) + DP(8), DP(16), C_SURF, 255);
+    {
+        char skn[96];
+        long l = (long)strlen(app.skin);
+        aw_utf8_to_latin1(skn, (const unsigned char *)app.skin, l, sizeof(skn));
+        if (l > 4 && skn[strlen(skn) - 4] == '.') skn[strlen(skn) - 4] = 0;
+        if (!skn[0]) strcpy(skn, "None");
+        text(x0 + in, y + DP(19), "Winamp skin", 0, 16, C_TEXT, 0);
+        text(x1 - in - DP(16) - textw(skn, 0, 15), y + DP(20), skn, 0, 15, C_DIM, 0);
+        icon(IC_CHEV, x1 - in - DP(6), y + DP(29), DP(14), C_DIM);
+        box(x0 + in, y + DP(54) - 1, x1 - in, y + DP(54), 0, C_LINE, 255);
+        hit_add(x0, y, x1, y + DP(54), H_SKINROW, 0, 0);
+        text(x0 + in, y + DP(69), "Open a stream address", 0, 16, C_TEXT, 0);
+        icon(IC_CHEV, x1 - in - DP(6), y + DP(79), DP(14), C_DIM);
+        box(x0 + in, y + DP(104) - 1, x1 - in, y + DP(104), 0, C_LINE, 255);
+        hit_add(x0, y + DP(54), x1, y + DP(104), H_URLROW, 0, 0);
+        text(x0 + in, y + DP(119), "About AmiWave", 0, 16, C_TEXT, 0);
+        text(x1 - in - DP(16) - textw(AW_VERSION, 0, 15), y + DP(120), AW_VERSION, 0, 15, C_DIM, 0);
+        icon(IC_CHEV, x1 - in - DP(6), y + DP(129), DP(14), C_DIM);
+        hit_add(x0, y + DP(104), x1, y + DP(158), H_ABOUTROW, 0, 0);
+    }
+    y += 3 * DP(50) + DP(20);
+    R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+    scroll_max[SCR_SETTINGS] = y + sc - ly0 > ly1 - ly0 ? y + sc - ly0 - (ly1 - ly0) : 0;
+}
+
+/* a short message over the tab bar, for a few seconds */
+static void draw_toast(void)
+{
+    const char *s = NULL;
+    if (note[0] && tick < note_until) s = note;
+    else if (skin_mode && sk_note[0] && tick < sk_note_until) s = sk_note;
+    if (!s) return;
+    {
+        int w = textw(s, 1, 14) + DP(32), y1 = H - tabbar_h() - DP(12);
+        if (w > W - DP(32)) w = W - DP(32);
+        box((W - w) / 2, y1 - DP(40), (W + w) / 2, y1, DP(20), mixc(C_SURF2, 0xFFFFFF, 30), 245);
+        text_c((W - w) / 2 + DP(12), (W + w) / 2 - DP(12), y1 - DP(20), s, 1, 14, C_TEXT);
+    }
+}
+
+static void draw_text_entry(void)
+{
+    int x0 = DP(12) + inset_side, x1 = W - DP(12) - inset_side, y0 = inset_top + DP(24), h = DP(176), bw;
+    char shown[600];
+    box(0, 0, W, H, 0, 0, 150);
+    box(x0, y0, x1, y0 + h, DP(18), C_SURF, 255);
+    text(x0 + DP(16), y0 + DP(16), te_prompt, 1, 15, RGB(0xC9, 0xC6, 0xDA), x1 - x0 - DP(32));
+    box(x0 + DP(12), y0 + DP(48), x1 - DP(12), y0 + DP(100), DP(10), C_SURF2, 255);
+    aw_utf8_to_latin1(shown, (unsigned char *)te_text, (long)strlen(te_text), sizeof(shown) - 2);
+    strcat(shown, (tick / 12) % 2 ? "_" : " ");
+    {
+        const char *t = shown;
+        while (textw(t, 0, 17) > x1 - x0 - DP(48) && *t) t++;
+        text(x0 + DP(24), y0 + DP(63), t, 0, 17, C_TEXT, x1 - x0 - DP(48));
+    }
+    bw = (x1 - x0 - DP(36)) / 2;
+    box(x0 + DP(12), y0 + DP(116), x0 + DP(12) + bw, y0 + DP(160), DP(22), C_SURF2, 255);
+    text_c(x0 + DP(12), x0 + DP(12) + bw, y0 + DP(138), "Cancel", 1, 15, C_TEXT);
+    hit_add(x0 + DP(12), y0 + DP(116), x0 + DP(12) + bw, y0 + DP(160), H_TE_CANCEL, 0, 0);
+    box(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), DP(22), C_ACC, 255);
+    text_c(x1 - DP(12) - bw, x1 - DP(12), y0 + DP(138), "OK", 1, 15, C_ONACC);
+    hit_add(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), H_TE_OK, 0, 0);
+    {
+        SDL_Rect r;
+        r.x = (int)(x0 / px_scale); r.y = (int)(y0 / px_scale); r.w = (int)((x1 - x0) / px_scale); r.h = (int)(h / px_scale);
+        SDL_SetTextInputRect(&r);
+    }
+}
+
+/* ---- touch ------------------------------------------------------------------------ */
+
+static struct Hit down_hit;
+static int down_valid, down_x, down_y, dragging, drag_idx, drag_start_scroll, vel;
+static unsigned long down_t, last_move_t;
+static int last_move_y, fling;
+
+static int pm_in(int x, int x0, int x1)
+{
+    long pm = (long)(x - x0) * 1000 / (x1 - x0 > 0 ? x1 - x0 : 1);
+    return pm < 0 ? 0 : pm > 1000 ? 1000 : (int)pm;
+}
+
+static void eq_band_at(int band, int y, const struct Hit *h)
+{
+    int t0 = h->y0 + DP(10), t1 = h->y1 - DP(10);
+    int v = 12 - (int)((long)(y - t0) * 24 / (t1 - t0 > 0 ? t1 - t0 : 1));
+    if (v < -12) v = -12;
+    if (v > 12) v = 12;
+    if (app.eq_band[band] != v) { app.eq_band[band] = (signed char)v; app.eq_on = 1; eq_send(); }
+}
+
+static void set_style(int s)
+{
+    char t[96];
+    app.mode = (s % NSTYLES + NSTYLES) % NSTYLES;
+    snprintf(t, sizeof(t), "%s", style_name(app.mode));
+    set_note(t);
+}
+
+static void tap(const struct Hit *h, int x, int y)
+{
+    switch (h->id) {
+    case H_TAB:
+        if (h->arg == 0) screen = SCR_PLAYER;
+        else if (h->arg == 1) { screen = SCR_MUSIC; if (mtab == 1) mtab = 0; }
+        else if (h->arg == 2) { screen = SCR_MUSIC; mtab = 1; if (!nstations && !radio_th) radio_search(""); }
+        else if (h->arg == 3) screen = SCR_VIS;
+        else screen = SCR_SETTINGS;
+        break;
+    case H_PLAY: play_pause(); break;
+    case H_PREV: next_track(-1); break;
+    case H_NEXT: next_track(1); break;
+    case H_SHUF: app.shuffle = !app.shuffle; set_note(app.shuffle ? "Shuffle on" : "Shuffle off"); break;
+    case H_REP: app.repeat = !app.repeat; set_note(app.repeat ? "Repeat on" : "Repeat off"); break;
+    case H_FAV: toggle_fav(); break;
+    case H_VIS: set_style(app.mode + 1); break;
+    case H_SEG:
+        mtab = h->arg;
+        if (mtab == 1 && !nstations && !radio_th) radio_search("");
+        break;
+    case H_ADD:
+        if (mtab == 0) sheet_open(SH_ADD, 0);
+        else if (mtab == 1) text_entry(TE_SEARCH, "Search the radio stations");
+        break;
+    case H_SEARCH:
+        if (h->arg == 1) { if (mtab == 0) filter[0] = 0; else { radio_what[0] = 0; radio_search(""); } }
+        else text_entry(mtab == 0 ? TE_FILTER : TE_SEARCH, mtab == 0 ? "Search the playlist" : "Search the radio stations");
+        break;
+    case H_ROW: list_play(h->arg); break;
+    case H_ROWMORE: sheet_open(SH_ROW, h->arg); break;
+    case H_MINI: screen = SCR_PLAYER; break;
+    case H_MINIPLAY: play_pause(); break;
+    case H_VISCARD: set_style(h->arg); break;
+    case H_THEME: app.theme = h->arg; set_colours(); break;
+    case H_EQON: app.eq_on = !app.eq_on; eq_send(); break;
+    case H_EQP:
+        app.eq_p = h->arg;
+        memcpy(app.eq_band, eq_preset[app.eq_p], 10);
+        app.eq_pre = 0;
+        app.eq_on = 1;
+        eq_send();
+        break;
+    case H_TOGGLE:
+        if (h->arg == 0) app.shuffle = !app.shuffle;
+        else if (h->arg == 1) app.repeat = !app.repeat;
+        else if (h->arg == 2) app.title_move = !app.title_move;
+        else { app.keep_on = !app.keep_on; if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver(); }
+        break;
+    case H_SKINROW: sheet_open(SH_SKIN, 0); break;
+    case H_URLROW: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
+    case H_ABOUTROW: sheet_open(SH_ABOUT, 0); break;
+    case H_SHEETROW: sheet_act(sitems[h->arg].act); break;
+    case H_SHEETBG: sheet = SH_NONE; break;
+    case H_TE_OK: text_done(1); break;
+    case H_TE_CANCEL: text_done(0); break;
+    case H_SKIN: {
+        int sx, sy;
+        to_skin(x, y, &sx, &sy);
+        skin_up(sx, sy);
+        break;
+    }
+    }
+}
+
+static void pointer_down(int x, int y)
+{
+    const struct Hit *h = hit_at(x, y);
+    down_valid = h != NULL;
+    if (h) down_hit = *h;
+    down_x = x; down_y = y; down_t = SDL_GetTicks();
+    dragging = 0;
+    fling = 0;
+    vel = 0;
+    last_move_y = y; last_move_t = down_t;
+    if (!h) return;
+    if (h->id == H_SEEK && seek_pos() >= 0 && ps.seekable) { seeking = 1; seek_pm = pm_in(x, h->x0 + DP(12), h->x1 - DP(12)); }
+    else if (h->id == H_VOL) set_volume(pm_in(x, h->x0 + DP(12), h->x1 - DP(12)) * 64 / 1000);
+    else if (h->id == H_EQBAND) eq_band_at(h->arg, y, h);
+    else if (h->id == H_SKIN) {
+        int sx, sy;
+        to_skin(x, y, &sx, &sy);
+        skin_down(sx, sy, 0);
+    }
+}
+
+/* a drag in a list: which scroll it moves (the list under the finger) */
+static int scroll_under(int x, int y)
+{
+    int i;
+    for (i = nhits - 1; i >= 0; i--)
+        if (hits[i].id == H_SCROLL && x >= hits[i].x0 && x < hits[i].x1 && y >= hits[i].y0 && y < hits[i].y1) return hits[i].arg;
+    return -1;
+}
+
+static void pointer_move(int x, int y)
+{
+    unsigned long now = SDL_GetTicks();
+    if (!down_valid) return;
+    if (down_hit.id == H_SEEK && seeking) { seek_pm = pm_in(x, down_hit.x0 + DP(12), down_hit.x1 - DP(12)); return; }
+    if (down_hit.id == H_VOL) { set_volume(pm_in(x, down_hit.x0 + DP(12), down_hit.x1 - DP(12)) * 64 / 1000); return; }
+    if (down_hit.id == H_EQBAND) { eq_band_at(down_hit.arg, y, &down_hit); return; }
+    if (down_hit.id == H_SKIN) { int sx, sy; to_skin(x, y, &sx, &sy); skin_move(sx, sy); return; }
+    if (!dragging && (abs(y - down_y) > DP(10) || abs(x - down_x) > DP(10))) {
+        int si = scroll_under(down_x, down_y);
+        if (si >= 0 && abs(y - down_y) > abs(x - down_x)) { dragging = 1; drag_idx = si; drag_start_scroll = scroll[si]; }
+        else if (down_hit.id == H_VIS && abs(x - down_x) > abs(y - down_y)) dragging = 2;
+        else dragging = 3;              /* not a tap any more */
+    }
+    if (dragging == 1) {
+        int v = drag_start_scroll - (y - down_y);
+        if (v < 0) v = 0;
+        if (v > scroll_max[drag_idx]) v = scroll_max[drag_idx];
+        scroll[drag_idx] = v;
+        if (now > last_move_t) vel = (int)((long)(last_move_y - y) * 20 / (long)(now - last_move_t));   /* px per 20 ms */
+        last_move_y = y; last_move_t = now;
+    }
+}
+
+static void pointer_up(int x, int y)
+{
+    if (!down_valid) return;
+    down_valid = 0;
+    if (down_hit.id == H_SEEK && seeking) { seeking = 0; seek_show = 25; player_seek(seek_pm); return; }
+    if (down_hit.id == H_VOL || down_hit.id == H_EQBAND) return;
+    if (dragging == 1) { if (SDL_GetTicks() - last_move_t < 80) fling = vel; return; }
+    if (dragging == 2) { set_style(app.mode + (x < down_x ? 1 : -1)); return; }
+    if (dragging == 3 && down_hit.id != H_SKIN) return;
+    {
+        const struct Hit *h = hit_at(x, y);
+        if (down_hit.id == H_SKIN) { tap(&down_hit, x, y); return; }
+        if (h && h->id == down_hit.id && h->arg == down_hit.arg) tap(h, x, y);
+    }
+}
+
+static void scroll_fling(void)
+{
+    if (!fling || down_valid) return;
+    scroll[drag_idx] += fling;
+    if (scroll[drag_idx] < 0) { scroll[drag_idx] = 0; fling = 0; }
+    if (scroll[drag_idx] > scroll_max[drag_idx]) { scroll[drag_idx] = scroll_max[drag_idx]; fling = 0; }
+    fling = fling * 94 / 100;
+}
+
+/* ---- the frame ------------------------------------------------------------------------ */
+
+static void layout(void)
+{
+    int w, h, ww, wh;
+    SDL_GetRendererOutputSize(ren, &w, &h);
+    SDL_GetWindowSize(win, &ww, &wh);
+    px_scale = ww ? (float)w / ww : 1;
+    S = px_scale;
+#ifdef __ANDROID__
+    {
+        float ddpi = 0;
+        if (SDL_GetDisplayDPI(0, &ddpi, NULL, NULL) == 0 && ddpi > 0) S = ddpi / 160.0f;
+        if (S < 1) S = 1;
+    }
+#endif
+    /* a phone narrower than 360 dp: everything a little smaller */
+    if (w / S < 360) S = w / 360.0f;
+    W = w; H = h;
+    inset_top = DP(8); inset_bot = 0; inset_side = 0;
+#ifdef AW_IOS
+    if (h > w) { inset_top = DP(50); inset_bot = DP(20); }
+    else { inset_side = DP(44); inset_bot = DP(14); }
+#endif
+    fonts_drop();
+}
+
+static void render_frame(void)
+{
+    int w, h;
+    SDL_GetRendererOutputSize(ren, &w, &h);
+    if (w != W || h != H) layout();
+    if (!ensure_scr(w, h)) return;
+    R.px = scr; R.w = w; R.h = h; R.cx0 = R.cy0 = R.cx1 = R.cy1 = 0;
+    nhits = 0;
+    fill_scr(0xFF000000u | C_BG);
+    switch (screen) {
+    case SCR_PLAYER: draw_player(); break;
+    case SCR_MUSIC: draw_music(); break;
+    case SCR_VIS: draw_visuals(); break;
+    default: draw_settings(); break;
+    }
+    draw_tabbar();
+    draw_toast();
+    if (sheet) draw_sheet();
+    if (te_kind) draw_text_entry();
+    SDL_UpdateTexture(tex, NULL, scr, w * 4);
+    SDL_RenderClear(ren);
+    SDL_RenderCopy(ren, tex, NULL, NULL);
+    SDL_RenderPresent(ren);
+}
+
+/* Android's back: close what is open, go back to the player, or leave the
+   app in the background playing */
+static void go_back(void)
+{
+    if (te_kind) text_done(0);
+    else if (sheet) sheet = SH_NONE;
+    else if (screen != SCR_PLAYER) screen = SCR_PLAYER;
+    else {
+#ifdef __ANDROID__
+        aw_android_background();
+#endif
+    }
+}
+
+int main(int argc, char **argv)
+{
+    unsigned long next_tick;
+    (void)argc; (void)argv;
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");          /* keeps playing in the background */
+    SDL_SetHint("SDL_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO", "0");
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");            /* iOS: plays with the switch on silent */
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
+        fprintf(stderr, "SDL: %s\n", SDL_GetError());
+        return 1;
+    }
+    prefs_load();
+    srand(SDL_GetTicks() ^ 0x5a5a);
+    {
+        SDL_DisplayMode dm;
+        int dw = 1080, dh = 1920;
+        if (SDL_GetDesktopDisplayMode(0, &dm) == 0) { dw = dm.w; dh = dm.h; }
+#ifdef AW_FAKE_MOBILE
+        if (getenv("AW_W")) dw = atoi(getenv("AW_W"));
+        if (getenv("AW_H")) dh = atoi(getenv("AW_H"));
+        win = SDL_CreateWindow("AmiWave", 0, 0, dw, dh, SDL_WINDOW_RESIZABLE);
+#else
+        win = SDL_CreateWindow("AmiWave", 0, 0, dw, dh, SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+#endif
+    }
+    if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+    if (!ren) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    viz_init(&viz);
+    vis_rate = 50;
+    vis_setup(&vis, VIZ_BANDS, 64);
+    set_colours();
+    layout();
+    if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver();
+    player_init();
+    player_volume(app.volume);
+    eq_send();
+    if (app.skin[0] && skin_load(app.skin)) apply_window_mode();
+    else app.skin[0] = 0;
+    if (getenv("AW_SCREEN")) screen = atoi(getenv("AW_SCREEN")) % NSCR;      /* (previews) */
+    if (getenv("AW_TAB")) { mtab = atoi(getenv("AW_TAB")) % 3; if (mtab == 1) radio_search(""); }
+    if (argc > 1) { int k = pl_find(&pl, argv[1]); if (k < 0) { pl_add(&pl, argv[1], NULL); k = pl.n - 1; } play_index(k); }
+
+    next_tick = SDL_GetTicks();
+    while (!quit) {
+        SDL_Event e;
+        long wait = (long)(next_tick - SDL_GetTicks());
+        if (wait < 0) wait = 0;
+        if (SDL_WaitEventTimeout(&e, (int)wait)) {
+            do {
+                if (e.type == SDL_QUIT) { quit = 1; break; }
+                if (e.type == SDL_APP_WILLENTERBACKGROUND) { prefs_save(); in_background = 1; continue; }
+                if (e.type == SDL_APP_DIDENTERFOREGROUND) { in_background = 0; layout(); continue; }
+                if (e.type == SDL_APP_TERMINATING) { prefs_save(); continue; }
+                if (e.type == SDL_KEYDOWN && (e.key.keysym.sym == SDLK_AC_BACK || (e.key.keysym.sym == SDLK_ESCAPE && !te_kind))) { go_back(); continue; }
+                if (e.type == SDL_WINDOWEVENT) {
+                    if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) layout();
+                } else if (e.type == SDL_TEXTINPUT && te_kind) {
+                    if (strlen(te_text) + strlen(e.text.text) < sizeof(te_text) - 1) strcat(te_text, e.text.text);
+                } else if (e.type == SDL_KEYDOWN && te_kind) {
+                    SDL_Keycode k = e.key.keysym.sym;
+                    if (k == SDLK_RETURN || k == SDLK_KP_ENTER) text_done(1);
+                    else if (k == SDLK_ESCAPE) text_done(0);
+                    else if (k == SDLK_BACKSPACE && te_text[0]) {
+                        long n = (long)strlen(te_text);
+                        do n--; while (n > 0 && ((unsigned char)te_text[n] & 0xC0) == 0x80);
+                        te_text[n] = 0;
+                    }
+                } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                    pointer_down((int)(e.button.x * px_scale), (int)(e.button.y * px_scale));
+                } else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) {
+                    pointer_up((int)(e.button.x * px_scale), (int)(e.button.y * px_scale));
+                } else if (e.type == SDL_MOUSEMOTION) {
+                    pointer_move((int)(e.motion.x * px_scale), (int)(e.motion.y * px_scale));
+                } else if (e.type == SDL_MOUSEWHEEL) {
+                    int mx, my, si;
+                    SDL_GetMouseState(&mx, &my);
+                    si = scroll_under((int)(mx * px_scale), (int)(my * px_scale));
+                    if (si >= 0) {
+                        scroll[si] -= e.wheel.y * DP(48);
+                        if (scroll[si] < 0) scroll[si] = 0;
+                        if (scroll[si] > scroll_max[si]) scroll[si] = scroll_max[si];
+                    }
+                }
+            } while (SDL_PollEvent(&e));
+        }
+        if ((long)(SDL_GetTicks() - next_tick) >= 0) {
+            /* 50 pictures a second: the visualiser follows the music
+               closely; the rest (notes, blinking) counts at 25 */
+            next_tick += 20;
+            if ((long)(SDL_GetTicks() - next_tick) > 200) next_tick = SDL_GetTicks() + 20;
+            if (++frame_no & 1) tick++;
+            player_get(&ps);
+            if (ps.finished) {
+                ps.finished = 0;
+                if (app.shuffle && pl.n > 1) play_index(random_track());
+                else if (app.cur + 1 < pl.n) play_index(app.cur + 1);
+                else if (app.repeat && pl.n) play_index(0);
+                else player_stop();
+            }
+            title_update();
+            if (!in_background) {
+                update_vis();
+                radio_poll();
+                scroll_fling();
+                render_frame();
+            }
+        }
+    }
+    prefs_save();
+    player_quit();
+    SDL_Quit();
+    return 0;
+}

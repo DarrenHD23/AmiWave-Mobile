@@ -21,7 +21,7 @@ if [ ! -f "$B/sdl/lib/libSDL2.a" ]; then
 fi
 
 OBJ=""
-for f in app/dmain.c app/dplayer.c app/dsource.c app/dradio.c app/dtext.c app/dfiles.c \
+for f in app/amain.c app/dplayer.c app/dsource.c app/dradio.c app/dtext.c app/dfiles.c \
          shared/hqrender.c shared/rgbgfx.c shared/viz.c shared/vis.c shared/skin.c shared/skinwin.c shared/inflate.c shared/fontdata.c shared/mp3info.c; do
     o=$B/$(echo $f | tr / _).o
     $CC -O2 -Wno-pointer-sign -DCURL_STATICLIB -I"$TOP/app" -I"$TOP/shared" -I"$TOP/libmad" \

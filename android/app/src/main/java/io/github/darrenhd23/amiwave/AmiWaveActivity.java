@@ -3,6 +3,7 @@ package io.github.darrenhd23.amiwave;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -30,6 +31,15 @@ public class AmiWaveActivity extends SDLActivity {
     static String audioPermission() {
         return Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_AUDIO"
                                            : Manifest.permission.READ_EXTERNAL_STORAGE;
+    }
+
+    /* the back button on the player: leave the app playing in the background */
+    public static void goBack() {
+        final Context c = SDL.getContext();
+        if (c instanceof Activity) {
+            final Activity a = (Activity) c;
+            a.runOnUiThread(new Runnable() { public void run() { a.moveTaskToBack(true); } });
+        }
     }
 
     public static boolean hasAudioPermission() {
