@@ -123,6 +123,15 @@ int  podcast_search(const char *what, struct Podcast *out, int max, char *err, i
 int  podcast_episodes(const char *feed, struct Episode *out, int max, char *title, int titlelen,
                       char *art, int artlen, char *err, int errlen);
 
+/* daac.c: AAC (.m4a) and others through the phone's own decoder: 16-bit
+   stereo frames. aac_streams(): links play directly (else download first) */
+int  aac_available(void);
+int  aac_streams(void);
+int  aac_open(const char *loc, unsigned long *rate, unsigned long *duration_ms);
+long aac_read(short *pcm, long max_frames, unsigned long *rate);
+void aac_seek(unsigned long ms);
+void aac_close(void);
+
 /* dart.c: cover art, ART_SIZE square, 0xFFRRGGBB (free() it), or NULL */
 #define ART_SIZE 320
 uint32_t *art_from_file(const char *path);          /* the MP3's ID3 picture */

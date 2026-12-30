@@ -42,6 +42,22 @@ public class AmiWaveActivity extends SDLActivity {
         }
     }
 
+    /* AAC and the rest, through Android's decoders (AacDecoder): for the C player */
+    private static AacDecoder aac;
+
+    public static boolean aacOpen(String loc) {
+        aacClose();
+        AacDecoder d = new AacDecoder();
+        if (!d.open(SDL.getContext(), loc)) return false;
+        aac = d;
+        return true;
+    }
+    public static int aacRate() { return aac != null ? aac.rate : 0; }
+    public static long aacDurationMs() { return aac != null ? aac.durationMs : 0; }
+    public static int aacRead(short[] out) { return aac != null ? aac.read(out) : -1; }
+    public static void aacSeek(long ms) { if (aac != null) aac.seek(ms); }
+    public static void aacClose() { if (aac != null) { aac.close(); aac = null; } }
+
     public static boolean hasAudioPermission() {
         Context c = SDL.getContext();
         if (c == null) return false;

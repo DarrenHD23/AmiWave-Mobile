@@ -33,7 +33,9 @@ The tab bar at the bottom has five screens:
   episodes, tap one to play it. Star a show to keep it under Your podcasts
   (the list you see with no search), star an episode for the favourites.
   ⋯ on an episode downloads it (into AmiWave's own folder): then it plays
-  from the phone, offline, and you can skip around in it.
+  from the phone, offline, and you can skip around in it. Episodes in AAC
+  (.m4a, common for podcasts) play through the phone's own decoder: on
+  Android straight from the link, on iPhone/iPad after a quick download.
 - **Skip 15 s**: for anything that can seek (MP3s, downloaded episodes),
   back 15 s and forward 15 s buttons sit above previous and next.
 - **Recent searches**: each search box (playlist, radio, podcasts) lists

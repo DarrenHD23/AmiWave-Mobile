@@ -259,6 +259,119 @@ static short clip16(mad_fixed_t s)
 
 #define INBUF 32768
 
+/* ---- AAC and the rest, through the phone's decoder (daac.c) ------------- */
+
+struct AacDl { const char *url; char path[1300]; volatile int pct, done, result; };
+
+static int aac_dl_thread(void *ud)
+{
+    struct AacDl *d = ud;
+    d->result = aw_http_download(d->url, d->path, &d->pct, &abort_flag);
+    d->done = 1;
+    return 0;
+}
+
+static int play_aac(const char *url)
+{
+    short *pcm = malloc(2048 * 2 * sizeof(short));
+    unsigned long rate = 44100, dur = 0, base_ms = 0, frames_base;
+    const char *loc = url;
+    struct AacDl dl;
+    int started = 0, ramp = 0, result = 0, remote = !aw_strnicmp(url, "http", 4);
+    long n, i;
+    if (!pcm) { set_state(PS_ERROR, "Out of memory"); return -1; }
+    if (remote && !aac_streams()) {
+        /* iOS decodes files: the episode comes down first, into the cache */
+        SDL_Thread *t;
+        memset(&dl, 0, sizeof(dl));
+        dl.url = url;
+        snprintf(dl.path, sizeof(dl.path), "%saac-cache.m4a", aw_pref_dir());
+        t = SDL_CreateThread(aac_dl_thread, "AmiWave AAC download", &dl);
+        if (!t) { free(pcm); set_state(PS_ERROR, "Can't start the download"); return -1; }
+        while (!dl.done) {
+            char m[64];
+            snprintf(m, sizeof(m), "Loading the episode... %d%%", dl.pct);
+            set_state(PS_BUFFERING, m);
+            SDL_Delay(200);
+        }
+        SDL_WaitThread(t, NULL);
+        if (pending()) { free(pcm); return 0; }
+        if (dl.result) { free(pcm); set_state(PS_ERROR, "The episode didn't download"); return -1; }
+        loc = dl.path;
+    }
+    if (!aac_open(loc, &rate, &dur)) {
+        free(pcm);
+        if (pending()) return 0;
+        set_state(PS_ERROR, "Can't play this file");
+        return -1;
+    }
+    SDL_LockMutex(lk);
+    st.duration_ms = dur;
+    st.seekable = dur > 0;
+    st.stream = 0;
+    st.elapsed_ms = 0;
+    st.bitrate = 0;
+    st.seq++;
+    SDL_UnlockMutex(lk);
+    if (dev) aq_clear();
+    frames_base = vis_written;
+    for (;;) {
+        if (pending()) { result = 0; break; }
+        if (paused) { dev_pause(1); SDL_Delay(20); continue; }
+        dev_pause(0);
+        if (seek_req >= 0 && dur) {
+            long pm = seek_req;
+            seek_req = -1;
+            base_ms = (unsigned long)((unsigned long long)dur * (unsigned long)pm / 100000);
+            aac_seek(base_ms);
+            if (dev) aq_clear();
+            frames_base = vis_written;
+            ramp = 0;
+        }
+        n = aac_read(pcm, 1152, &rate);
+        if (n < 0) { set_state(PS_ERROR, started ? "The sound broke off" : "Can't play this file"); result = -1; break; }
+        if (n == 0) {           /* the end: let the queue play out */
+            while (queued_frames() > 0 && !pending()) SDL_Delay(20);
+            result = pending() ? 0 : 1;
+            break;
+        }
+        if (!open_audio(rate)) { set_state(PS_ERROR, "No sound output"); result = -1; break; }
+        if (!started) {
+            started = 1;
+            SDL_LockMutex(lk);
+            st.state = PS_PLAYING;
+            st.message[0] = 0;
+            st.rate = rate;
+            st.seq++;
+            SDL_UnlockMutex(lk);
+        }
+        {
+            int vol = volume;
+            SDL_LockMutex(lk);
+            for (i = 0; i < n; i++) {
+                short a = pcm[i * 2], b = pcm[i * 2 + 1];
+                if (ramp < 512) { a = (short)(a * ramp / 512); b = (short)(b * ramp / 512); ramp++; }
+                visr[(vis_written + i) % VIS_RING] = (short)(((int)a + b) / 2);
+                pcm[i * 2] = (short)(a * vol / 64);
+                pcm[i * 2 + 1] = (short)(b * vol / 64);
+            }
+            vis_written += (unsigned long)n;
+            SDL_UnlockMutex(lk);
+        }
+        aq_put(pcm, (unsigned long)n);
+        while (queued_frames() > dev_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
+        SDL_LockMutex(lk);
+        {
+            unsigned long played = vis_written - frames_base - queued_frames();
+            st.elapsed_ms = base_ms + (unsigned long)((unsigned long long)played * 1000 / (dev_rate ? dev_rate : 44100));
+        }
+        SDL_UnlockMutex(lk);
+    }
+    aac_close();
+    free(pcm);
+    return result;
+}
+
 /* 1: played to the end; 0: stopped by a command; -1: failed */
 static int play_one(const char *url)
 {
@@ -346,8 +459,11 @@ static int play_one(const char *url)
                 break;
             }
             if (!started && remain == 0 && got >= 12 && (!memcmp(in + 4, "ftyp", 4) || !memcmp(in, "ADIF", 4) ||
-                                                        !memcmp(in, "OggS", 4) || !memcmp(in, "fLaC", 4))) {
-                /* not MP3: AAC in an MP4 (.m4a, many podcasts), Ogg, FLAC */
+                                                        !memcmp(in, "OggS", 4) || !memcmp(in, "fLaC", 4) ||
+                                                        (in[0] == 0xFF && (in[1] & 0xF6) == 0xF0))) {    /* ADTS AAC */
+                /* not MP3: AAC in an MP4 (.m4a, many podcasts), Ogg, FLAC: the
+                   phone's own decoder */
+                if (aac_available()) { result = 2; break; }
                 set_state(PS_ERROR, !memcmp(in + 4, "ftyp", 4) || !memcmp(in, "ADIF", 4) ?
                           "This is AAC (.m4a): AmiWave plays MP3 only" : "Not an MP3: AmiWave plays MP3 only");
                 result = -1;
@@ -436,6 +552,7 @@ static int play_one(const char *url)
     free(in);
     free(pcm);
     (void)audio_ms;
+    if (result == 2) result = play_aac(url);
     return result;
 }
 
