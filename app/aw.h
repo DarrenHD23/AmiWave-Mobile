@@ -116,7 +116,7 @@ int  radio_fetch(const char *what, struct Station *out, int max, char *err, int 
 
 /* dpodcast.c: Apple's podcast directory and the shows' RSS feeds (blocking) */
 struct Podcast { char name[128]; char author[96]; char feed[512]; char art[512]; };
-struct Episode { char title[160]; char url[512]; char date[32]; long secs; };
+struct Episode { char title[160]; char url[512]; char date[32]; long secs; int not_mp3; };
 #define PODCAST_MAX 50
 #define EPISODE_MAX 200
 int  podcast_search(const char *what, struct Podcast *out, int max, char *err, int errlen);

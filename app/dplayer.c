@@ -244,6 +244,14 @@ static int play_one(const char *url)
                 else { set_state(PS_ERROR, src.error[0] ? src.error : "Can't read it"); result = -1; }
                 break;
             }
+            if (!started && remain == 0 && got >= 12 && (!memcmp(in + 4, "ftyp", 4) || !memcmp(in, "ADIF", 4) ||
+                                                        !memcmp(in, "OggS", 4) || !memcmp(in, "fLaC", 4))) {
+                /* not MP3: AAC in an MP4 (.m4a, many podcasts), Ogg, FLAC */
+                set_state(PS_ERROR, !memcmp(in + 4, "ftyp", 4) || !memcmp(in, "ADIF", 4) ?
+                          "This is AAC (.m4a): AmiWave plays MP3 only" : "Not an MP3: AmiWave plays MP3 only");
+                result = -1;
+                break;
+            }
             if (got == 0) { memset(in + remain, 0, MAD_BUFFER_GUARD); got = MAD_BUFFER_GUARD; eof = 1; }
             mad_stream_buffer(&ms, in, (unsigned long)(remain + got));
             ms.error = MAD_ERROR_NONE;

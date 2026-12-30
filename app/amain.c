@@ -1865,7 +1865,7 @@ static void sheet_open(int kind, int arg)
         if (mtab == 0) sadd("Remove from the playlist", A_PL_REM, -1);
         if (mtab == 3 && pod_view) {
             if (dl_local(row_loc(arg))) sadd("Delete the download", A_DL_DEL, -1);
-            else if (dl_queued(row_loc(arg)) < 0) sadd("Download (to listen offline, and skip around)", A_DL, -1);
+            else if (dl_queued(row_loc(arg)) < 0 && !pod_eps[arg].not_mp3) sadd("Download (to listen offline, and skip around)", A_DL, -1);
         } else if (pl_find(&dls, row_loc(arg)) >= 0) sadd("Delete the download", A_DL_DEL, -1);
     } else if (kind == SH_SKIN) {
         int i;
@@ -2586,6 +2586,7 @@ static void list_play(int k)
         pod_open(row_loc(k), row_name(k));
         return;
     }
+    if (mtab == 3 && pod_view && pod_eps[k].not_mp3) { set_note("This episode is AAC (.m4a): AmiWave plays MP3 only"); return; }
     if (mtab == 3 && pod_view) art_hint(row_loc(k), pod_art);
     if (mtab == 0) play_index(k);
     else {
@@ -2726,6 +2727,8 @@ static void draw_music(void)
                 if (q == 0) snprintf(sub, sizeof(sub), "Downloading %d%%", dl_pct);
                 else if (q > 0) aw_strlcpy(sub, "Waiting to download", sizeof(sub));
                 else snprintf(sub, sizeof(sub), "Downloaded \xb7 %s", pod_eps[k].date);
+            } else if (pods_mode && pod_eps[k].not_mp3) {
+                snprintf(sub, sizeof(sub), "%s%sAAC, not MP3: can't play it yet", pod_eps[k].date, pod_eps[k].date[0] ? " \xb7 " : "");
             } else if (pods_mode) {
                 const struct Episode *e = &pod_eps[k];
                 if (e->secs >= 3600) snprintf(sub, sizeof(sub), "%s%s%ld h %02ld min", e->date, e->date[0] ? " \xb7 " : "", e->secs / 3600, e->secs / 60 % 60);

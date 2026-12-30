@@ -271,7 +271,20 @@ int podcast_episodes(const char *feed, struct Episode *out, int max, char *title
         memset(&ep, 0, sizeof(ep));
         xml_tag(p, ie, "title", ep.title, sizeof(ep.title));
         enc = strstr(p, "<enclosure");
-        if (enc && enc < ie) xml_attr(enc, ie, "url", ep.url, sizeof(ep.url));
+        if (enc && enc < ie) {
+            char type[64] = "";
+            const char *q;
+            xml_attr(enc, ie, "url", ep.url, sizeof(ep.url));
+            xml_attr(enc, ie, "type", type, sizeof(type));
+            q = strchr(ep.url, '?');
+            /* AmiWave plays MP3: "audio/mpeg", or a .mp3; AAC (.m4a), Opus... not */
+            if (type[0]) ep.not_mp3 = !aw_stristr(type, "mpeg") && !aw_stristr(type, "mp3");
+            else {
+                long l = q ? (long)(q - ep.url) : (long)strlen(ep.url);
+                ep.not_mp3 = l > 4 && (!aw_strnicmp(ep.url + l - 4, ".m4a", 4) || !aw_strnicmp(ep.url + l - 4, ".aac", 4) ||
+                                       !aw_strnicmp(ep.url + l - 4, ".ogg", 4) || !aw_strnicmp(ep.url + l - 5, ".opus", 5));
+            }
+        }
         if (xml_tag(p, ie, "pubDate", ep.date, sizeof(ep.date))) {
             /* "Wed, 30 Dec 2026 10:00:00 GMT": "30 Dec 2026" */
             char *c = strchr(ep.date, ',');
