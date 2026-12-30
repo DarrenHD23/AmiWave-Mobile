@@ -23,13 +23,18 @@ The tab bar at the bottom has five screens:
   song, a seek bar, big shuffle / previous / play / next / repeat buttons,
   the volume and a star for the favourites. Sideways, the visualiser sits on
   the left and the controls on the right.
-- **Music**: Playlist, Radio and Favourites, with a search box. Tap a row to
-  play it, or ⋯ for more (add to the favourites, remove). *Add* puts in
-  music or a stream address. A mini player sits above the tab bar.
+- **Music**: Playlist, Radio, Podcasts and Favourites, with a search box.
+  Tap a row to play it, the star at its left to make it a favourite (or
+  take it out), or ⋯ for more. *Add* puts in music or a stream address. A
+  mini player sits above the tab bar.
 - **Radio**: the same screen on the Radio tab; search the radio-browser.info
   directory of 40,000 stations.
+- **Podcasts**: search Apple's podcast directory; tap a show for its
+  episodes, tap one to play it. Star a show to keep it under Your podcasts
+  (the list you see with no search), star an episode for the favourites.
 - **Visuals**: every style as a live preview; tap one to use it.
-- **Settings**: colours, the equaliser and its presets, shuffle, repeat,
+- **Settings**: colours, the equaliser and its presets, brushed metal
+  buttons (tinted with the colours; off for flat ones), shuffle, repeat,
   moving titles, keep the screen on, Winamp skin, stream address, About.
 
 With a Winamp skin chosen, the Player shows the skin, scaled to the screen,

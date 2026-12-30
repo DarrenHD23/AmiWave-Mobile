@@ -7,7 +7,7 @@ LOCAL_MODULE := main
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/../SDL/include $(LOCAL_PATH)/aw/app $(LOCAL_PATH)/aw/shared $(LOCAL_PATH)/aw/libmad
 LOCAL_CFLAGS := -O2 -Wno-pointer-sign -DHAVE_CONFIG_H -DFPM_64BIT -DOPT_ACCURACY
 LOCAL_SRC_FILES := \
-    aw/app/amain.c aw/app/dplayer.c aw/app/dsource.c aw/app/dradio.c \
+    aw/app/amain.c aw/app/dplayer.c aw/app/dsource.c aw/app/dradio.c aw/app/dpodcast.c \
     aw/app/dtext.c aw/app/dfiles.c aw/app/dandroid.c \
     aw/shared/hqrender.c aw/shared/rgbgfx.c aw/shared/viz.c aw/shared/vis.c aw/shared/skin.c \
     aw/shared/skinwin.c aw/shared/inflate.c aw/shared/fontdata.c aw/shared/mp3info.c \

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "aw.h"
 #include "rgbgfx.h"
 #include "vis.h"
@@ -62,12 +63,12 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on;
+    int cur, keep_on, metal;
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
 } app;
 
-static struct PlList pl, favs;
+static struct PlList pl, favs, pods;     /* pods: the podcasts starred (feed, name) */
 
 static void pl_add(struct PlList *l, const char *loc, const char *name)
 {
@@ -195,10 +196,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "cur=%d\nkeepon=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "cur=%d\nkeepon=%d\nmetal=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.cur, app.keep_on, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.cur, app.keep_on, app.metal, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -209,7 +210,7 @@ static void prefs_save(void)
 static void prefs_load(void)
 {
     char path[1200], *b, *p;
-    app.theme = 0; app.mode = 0; app.volume = 48; app.title_move = 1;
+    app.theme = 0; app.mode = 0; app.volume = 48; app.title_move = 1; app.metal = 1;
     app.skin_half = 4; app.skin_eq = 1; app.skin_pl = 1; app.skin_smooth = 1;
     app.cur = -1; app.x = app.y = -1; app.w = 520; app.h = 270;
     app.lx = app.ly = -1; app.lw = 420; app.lh = 480;
@@ -237,6 +238,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "eqpre")) app.eq_pre = atoi(v);
             else if (!strcmp(p, "cur")) app.cur = atoi(v);
             else if (!strcmp(p, "keepon")) app.keep_on = atoi(v);
+            else if (!strcmp(p, "metal")) app.metal = atoi(v);
             else if (!strcmp(p, "win")) sscanf(v, "%d %d %d %d", &app.x, &app.y, &app.w, &app.h);
             else if (!strcmp(p, "listwin")) sscanf(v, "%d %d %d %d", &app.lx, &app.ly, &app.lw, &app.lh);
             else if (!strcmp(p, "eq")) {
@@ -255,6 +257,7 @@ static void prefs_load(void)
     if (app.h < 150) app.h = 150;
     list_load(&pl, "playlist.m3u");
     list_load(&favs, "favourites.m3u");
+    list_load(&pods, "podcasts.m3u");
     if (app.cur >= pl.n) app.cur = pl.n - 1;
 }
 
@@ -663,9 +666,19 @@ static void open_files(int play)
 #endif
 }
 
+/* the screens and the lists' places (the touch interface, below) */
+enum { SCR_PLAYER, SCR_MUSIC, SCR_VIS, SCR_SETTINGS, NSCR };
+static int screen, mtab;                /* mtab: 0 playlist, 1 radio, 2 favourites, 3 podcasts */
+static int pod_view;                    /* podcasts: 0 the shows, 1 one show's episodes */
+/* scroll[NSCR]: the sheet; MS(t): music's lists (t 0..3 as mtab, 4 episodes) */
+#define MS(t) (NSCR + 1 + (t))
+static int scroll[NSCR + 6];            /* pixels */
+static int scroll_max[NSCR + 6];
+
 /* ---- text entry (Open URL, radio search) ---------------------------------- */
 
-enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER };
+enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER, TE_PODCAST };
+static void pod_search(const char *what);
 static char filter[128];                /* the playlist's search */
 static char radio_what[256];
 static int screen_music_radio(void);
@@ -702,6 +715,11 @@ static void text_done(int ok)
         aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
         screen_music_radio();
         radio_search(l1);
+    } else if (kind == TE_PODCAST) {
+        char l1[256];
+        aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
+        screen = SCR_MUSIC; mtab = 3; pod_view = 0;
+        pod_search(l1);
     } else if (kind == TE_FILTER) {
         aw_utf8_to_latin1(filter, (unsigned char *)te_text, (long)strlen(te_text), sizeof(filter));
     }
@@ -745,6 +763,93 @@ static void radio_poll(void)
         else aw_strlcpy(radio_msg, radio_err, sizeof(radio_msg));
         radio_list_new();
     }
+}
+
+/* ---- podcasts: a search (or the starred ones), and one show's episodes ---- */
+
+static struct Podcast pod_shows[PODCAST_MAX], pod_res[PODCAST_MAX];
+static int npod_shows, pod_res_n;
+static struct Episode pod_eps[EPISODE_MAX], pod_eres[EPISODE_MAX];
+static int npod_eps, pod_eres_n;
+static char pod_what[256];               /* the search; empty: the starred podcasts */
+static char pod_msg[160] = "";
+static char pod_show[128], pod_feed[512]; /* the show whose episodes are shown */
+static char pod_res_title[128], pod_err[128];
+static SDL_Thread *pod_th;
+static volatile int pod_done;
+static int pod_job;                      /* 1 search, 2 episodes */
+
+static int pod_thread(void *ud)
+{
+    (void)ud;
+    if (pod_job == 1) pod_res_n = podcast_search(pod_what, pod_res, PODCAST_MAX, pod_err, sizeof(pod_err));
+    else pod_eres_n = podcast_episodes(pod_feed, pod_eres, EPISODE_MAX, pod_res_title, sizeof(pod_res_title), pod_err, sizeof(pod_err));
+    pod_done = 1;
+    return 0;
+}
+
+static void pod_search(const char *what)
+{
+    if (pod_th) return;
+    aw_strlcpy(pod_what, what ? what : "", sizeof(pod_what));
+    if (!pod_what[0]) { npod_shows = 0; pod_msg[0] = 0; return; }   /* the starred ones */
+    snprintf(pod_msg, sizeof(pod_msg), "Searching for %s...", pod_what);
+    pod_job = 1;
+    pod_done = 0;
+    npod_shows = 0;
+    pod_th = SDL_CreateThread(pod_thread, "AmiWave podcasts", NULL);
+}
+
+static void pod_open(const char *feed, const char *name)
+{
+    if (pod_th) return;
+    aw_strlcpy(pod_feed, feed, sizeof(pod_feed));
+    aw_strlcpy(pod_show, name, sizeof(pod_show));
+    snprintf(pod_msg, sizeof(pod_msg), "Fetching the episodes...");
+    pod_view = 1;
+    npod_eps = 0;
+    scroll[MS(4)] = 0;
+    pod_job = 2;
+    pod_done = 0;
+    pod_th = SDL_CreateThread(pod_thread, "AmiWave podcasts", NULL);
+}
+
+static void pod_poll(void)
+{
+    if (!pod_th || !pod_done) return;
+    SDL_WaitThread(pod_th, NULL);
+    pod_th = NULL;
+    if (pod_job == 1) {
+        npod_shows = pod_res_n;
+        memcpy(pod_shows, pod_res, sizeof(pod_shows[0]) * (size_t)pod_res_n);
+        if (npod_shows) snprintf(pod_msg, sizeof(pod_msg), "%d podcasts for %s", npod_shows, pod_what);
+        else aw_strlcpy(pod_msg, pod_err, sizeof(pod_msg));
+        scroll[MS(3)] = 0;
+    } else {
+        npod_eps = pod_eres_n;
+        memcpy(pod_eps, pod_eres, sizeof(pod_eps[0]) * (size_t)pod_eres_n);
+        if (pod_res_title[0] && !pod_show[0]) aw_strlcpy(pod_show, pod_res_title, sizeof(pod_show));
+        if (npod_eps) snprintf(pod_msg, sizeof(pod_msg), "%d episodes", npod_eps);
+        else aw_strlcpy(pod_msg, pod_err, sizeof(pod_msg));
+    }
+}
+
+/* a podcast starred: kept in podcasts.m3u (its feed, its name) */
+static void pod_star(const char *feed, const char *name)
+{
+    int k = pl_find(&pods, feed);
+    if (k >= 0) { pl_remove(&pods, k); set_note("Removed from your podcasts"); }
+    else { pl_add(&pods, feed, name); set_note("Added to your podcasts"); }
+    list_save(&pods, "podcasts.m3u");
+}
+
+/* any row's star: a song, a station or an episode into the favourites */
+static void fav_star(const char *loc, const char *name)
+{
+    int k = pl_find(&favs, loc);
+    if (k >= 0) { pl_remove(&favs, k); set_note("Removed from the favourites"); }
+    else { pl_add(&favs, loc, name); set_note("Added to the favourites"); }
+    list_save(&favs, "favourites.m3u");
 }
 
 /* ---- skins: choosing one ---------------------------------------------------- */
@@ -981,10 +1086,6 @@ static float S = 1;                     /* pixels per dp */
 static int inset_top, inset_bot, inset_side;
 static struct RBuf R;
 
-enum { SCR_PLAYER, SCR_MUSIC, SCR_VIS, SCR_SETTINGS, NSCR };
-static int screen, mtab;                /* mtab: 0 playlist, 1 radio, 2 favourites */
-static int scroll[NSCR + 3];            /* pixels; music's per tab at NSCR + mtab */
-static int scroll_max[NSCR + 3];
 
 /* ---- colours ------------------------------------------------------------ */
 
@@ -1072,6 +1173,91 @@ static void box(int x0, int y0, int x1, int y1, int rad, rgb_t c, int a)
 }
 
 static void disc(int cx, int cy, int r, rgb_t c, int a) { rg_disc(&R, TOFX(cx), TOFX(cy), TOFX(r), c, a); }
+
+/* ---- brushed metal (Settings: Brushed metal buttons) ----------------------
+   A button's face: fine horizontal brush marks (noise per row, drifting
+   slowly along it), light from above (a bright band a third of the way
+   down, darker to the bottom), a bevelled rim; tinted with the theme's
+   colour by `tint` (0 plain steel .. 256 the colour itself). */
+static unsigned mhash(unsigned x)
+{
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return x;
+}
+
+static int brush(int x, int y)
+{
+    int seg = DP(40) > 8 ? DP(40) : 8, xs = x / seg, f = (x % seg) * 256 / seg;
+    int a = (int)(mhash((unsigned)(y * 131 + xs * 7919)) & 63), b = (int)(mhash((unsigned)(y * 131 + (xs + 1) * 7919)) & 63);
+    int fine = (int)(mhash((unsigned)(y * 977 + 13)) & 31);
+    return ((a * (256 - f) + b * f) >> 8) + fine - 47;
+}
+
+static void metal_box(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int tint)
+{
+    int x, y, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1, h = y1 - y0, rim = DP(2) > 1 ? DP(2) : 1;
+    int tr = (int)(tint_c >> 16 & 255), tg = (int)(tint_c >> 8 & 255), tb = (int)(tint_c & 255);
+    float r = (float)rad;
+    if (h < 2 || x1 - x0 < 2) return;
+    if (R.cx1) { if (bx0 < R.cx0) bx0 = R.cx0; if (by0 < R.cy0) by0 = R.cy0; if (bx1 > R.cx1) bx1 = R.cx1; if (by1 > R.cy1) by1 = R.cy1; }
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > R.w) bx1 = R.w;
+    if (by1 > R.h) by1 = R.h;
+    if (r > (x1 - x0) / 2.0f) r = (x1 - x0) / 2.0f;
+    if (r > h / 2.0f) r = h / 2.0f;
+    for (y = by0; y < by1; y++) {
+        float py = y + 0.5f, t = (py - y0) / h, band = (t - 0.3f) / 0.16f;
+        int base = 222 - (int)(112 * t) + (int)(40.0f / (1.0f + band * band));
+        uint32_t *row = R.px + (long)y * R.w;
+        for (x = bx0; x < bx1; x++) {
+            /* the rounded box's signed distance (negative inside) */
+            float px = x + 0.5f;
+            float qx = fabsf(px - (x0 + x1) * 0.5f) - ((x1 - x0) * 0.5f - r);
+            float qy = fabsf(py - (y0 + y1) * 0.5f) - (h * 0.5f - r);
+            float mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0, mq = qx > qy ? qx : qy;
+            float d = sqrtf(mx * mx + my * my) + (mq < 0 ? mq : 0) - r, in = -d;
+            int cov, l, cr, cg, cb;
+            uint32_t o;
+            cov = (int)((0.5f - d) * 256);
+            if (cov <= 0) continue;
+            if (cov > 256) cov = 256;
+            l = base + brush(x, y) * 9 / 20;
+            if (in < rim) l += t < 0.5f ? 46 : -58;             /* the rim: lit on top, shaded below */
+            else if (in < rim * 2) l += t < 0.5f ? 16 : -20;
+            if (l < 0) l = 0;
+            if (l > 255) l = 255;
+            cr = (l * (256 - tint) + (tr * l / 200) * tint) >> 8;
+            cg = (l * (256 - tint) + (tg * l / 200) * tint) >> 8;
+            cb = (l * (256 - tint) + (tb * l / 200) * tint) >> 8;
+            if (cr > 255) cr = 255;
+            if (cg > 255) cg = 255;
+            if (cb > 255) cb = 255;
+            o = row[x];
+            if (cov < 256) {
+                cr = ((int)(o >> 16 & 255) * (256 - cov) + cr * cov) >> 8;
+                cg = ((int)(o >> 8 & 255) * (256 - cov) + cg * cov) >> 8;
+                cb = ((int)(o & 255) * (256 - cov) + cb * cov) >> 8;
+            }
+            row[x] = (o & 0xFF000000U) | ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+        }
+    }
+}
+
+/* a round button: brushed metal, or flat when that is off */
+static void button_disc(int cx, int cy, int r, rgb_t flat, rgb_t tint_c, int tint)
+{
+    if (app.metal) metal_box(cx - r, cy - r, cx + r, cy + r, r, tint_c, tint);
+    else disc(cx, cy, r, flat, 255);
+}
+
+static void button_box(int x0, int y0, int x1, int y1, int rad, rgb_t flat, rgb_t tint_c, int tint)
+{
+    if (app.metal) metal_box(x0, y0, x1, y1, rad, tint_c, tint);
+    else box(x0, y0, x1, y1, rad, flat, 255);
+}
+
+#define METAL_INK RGB(0x16, 0x14, 0x1E)     /* icons on metal */
 
 static void line(int x0, int y0, int x1, int y1, int t, rgb_t c)
 {
@@ -1200,7 +1386,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL
 };
@@ -1244,9 +1430,28 @@ static void sadd(const char *label, int act, int check)
     nsitems++;
 }
 
-static int list_count(void) { return mtab == 0 ? pl.n : mtab == 1 ? nstations : favs.n; }
-static const char *row_loc(int k) { return mtab == 0 ? pl.it[k].loc : mtab == 1 ? stations[k].url : favs.it[k].loc; }
-static const char *row_name(int k) { return mtab == 0 ? pl.it[k].name : mtab == 1 ? stations[k].name : favs.it[k].name; }
+/* podcasts: the search's shows, or the starred ones when there's no search */
+static int pod_listing_starred(void) { return !pod_what[0]; }
+static int list_count(void)
+{
+    if (mtab == 3) return pod_view ? npod_eps : pod_listing_starred() ? pods.n : npod_shows;
+    return mtab == 0 ? pl.n : mtab == 1 ? nstations : favs.n;
+}
+static const char *row_loc(int k)
+{
+    if (mtab == 3) return pod_view ? pod_eps[k].url : pod_listing_starred() ? pods.it[k].loc : pod_shows[k].feed;
+    return mtab == 0 ? pl.it[k].loc : mtab == 1 ? stations[k].url : favs.it[k].loc;
+}
+static const char *row_name(int k)
+{
+    if (mtab == 3) {
+        static char t[AW_STR];
+        if (!pod_view) return pod_listing_starred() ? pods.it[k].name : pod_shows[k].name;
+        snprintf(t, sizeof(t), "%s - %s", pod_show, pod_eps[k].title);     /* "Show - Episode" */
+        return t;
+    }
+    return mtab == 0 ? pl.it[k].name : mtab == 1 ? stations[k].name : favs.it[k].name;
+}
 
 static void sheet_open(int kind, int arg)
 {
@@ -1289,7 +1494,7 @@ static void sheet_open(int kind, int arg)
 
 static void list_play(int k);
 static int screen_music_radio(void) { screen = SCR_MUSIC; mtab = 1; return 0; }
-static void radio_list_new(void) { scroll[NSCR + 1] = 0; }
+static void radio_list_new(void) { scroll[MS(1)] = 0; }
 
 static void sheet_act(int act)
 {
@@ -1505,15 +1710,16 @@ static void transport(int x0, int x1, int cy, int big)
     int mid = (x0 + x1) / 2, rp = DP(big / 2), rs = DP(big * 36 / 100), gap = DP(10);
     int px = mid - rp - gap - rs, nx = mid + rp + gap + rs;
     int pi = ps.state == PS_PLAYING && ps.stream ? IC_STOP : is_playing() ? IC_PAUSE : IC_PLAY;
-    disc(mid, cy + DP(6), rp, C_ACC, 60);
-    disc(mid, cy, rp, C_ACC, 255);
+    disc(mid, cy + DP(6), rp, app.metal ? 0 : C_ACC, app.metal ? 90 : 60);     /* its shadow */
+    button_disc(mid, cy, rp, C_ACC, C_ACC, 190);
     icon(pi, mid + (pi == IC_PLAY ? DP(3) : 0), cy, DP(big * 4 / 10), C_ONACC);
     hit_add(mid - rp, cy - rp, mid + rp, cy + rp, H_PLAY, 0, 0);
-    disc(px, cy, rs, C_SURF2, 255);
-    icon(IC_PREV, px, cy, DP(big * 3 / 10), C_TEXT);
+    if (app.metal) { disc(px, cy + DP(4), rs, 0, 80); disc(nx, cy + DP(4), rs, 0, 80); }
+    button_disc(px, cy, rs, C_SURF2, C_ACC, 46);
+    icon(IC_PREV, px, cy, DP(big * 3 / 10), app.metal ? METAL_INK : C_TEXT);
     hit_add(px - rs, cy - rs, px + rs, cy + rs, H_PREV, 0, 0);
-    disc(nx, cy, rs, C_SURF2, 255);
-    icon(IC_NEXT, nx, cy, DP(big * 3 / 10), C_TEXT);
+    button_disc(nx, cy, rs, C_SURF2, C_ACC, 46);
+    icon(IC_NEXT, nx, cy, DP(big * 3 / 10), app.metal ? METAL_INK : C_TEXT);
     hit_add(nx - rs, cy - rs, nx + rs, cy + rs, H_NEXT, 0, 0);
     {
         int sx = (x0 + px - rs) / 2, rx = (x1 + nx + rs) / 2, r = DP(22);
@@ -1658,7 +1864,7 @@ static void header(const char *title, int *y, int with_add)
     text(pad, *y, title, 1, 28, C_TEXT, W / 2);
     if (with_add) {
         int bw = DP(92), x1 = W - DP(16) - inset_side;
-        box(x1 - bw, *y - DP(2), x1, *y + DP(42), DP(22), C_ACC, 255);
+        button_box(x1 - bw, *y - DP(2), x1, *y + DP(42), DP(22), C_ACC, C_ACC, 190);
         icon(IC_PLUS, x1 - bw + DP(24), *y + DP(20), DP(18), C_ONACC);
         text(x1 - bw + DP(40), *y + DP(9), with_add == 2 ? "Find" : "Add", 1, 15, C_ONACC, 0);
         hit_add(x1 - bw, *y - DP(2), x1, *y + DP(42), H_ADD, 0, 0);
@@ -1669,6 +1875,7 @@ static void header(const char *title, int *y, int with_add)
 static void list_play(int k)
 {
     if (k < 0 || k >= list_count()) return;
+    if (mtab == 3 && !pod_view) { pod_open(row_loc(k), row_name(k)); return; }
     if (mtab == 0) play_index(k);
     else {
         const char *loc = row_loc(k), *nm = row_name(k);
@@ -1686,36 +1893,84 @@ static int filter_ok(int k)
     return aw_stristr(lo, filter) != NULL;
 }
 
+/* the row's star: on when it's in the favourites (a show: in your podcasts) */
+static int row_starred(int k)
+{
+    if (mtab == 3 && !pod_view) return pl_find(&pods, row_loc(k)) >= 0;
+    return mtab == 2 || pl_find(&favs, row_loc(k)) >= 0;
+}
+
+static void row_star(int k)
+{
+    if (k < 0 || k >= list_count()) return;
+    if (mtab == 3 && !pod_view) {
+        char nm[AW_STR];
+        aw_strlcpy(nm, row_name(k), sizeof(nm));
+        pod_star(row_loc(k), nm);
+    } else {
+        char loc[1024], nm[AW_STR];
+        aw_strlcpy(loc, row_loc(k), sizeof(loc));
+        aw_strlcpy(nm, row_name(k), sizeof(nm));
+        fav_star(loc, nm);
+    }
+}
+
+/* the tabs in the order shown; mtab values */
+static const int seg_tab[4] = { 0, 1, 3, 2 };
+
 static void draw_music(void)
 {
-    static const char *const segs[3] = { "Playlist", "Radio", "Favourites" };
+    static const char *const segs[4] = { "Playlist", "Radio", "Podcasts", "Favourites" };
     int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = DP(64), sc;
     int bottom = H - tabbar_h(), mini = app.cur >= 0 && app.cur < pl.n;
-    int sw = (W - 2 * pad - DP(8)) / 3, ly0, ly1, total = 0, idx = NSCR + mtab;
-    header(mtab == 1 ? "Radio" : "Music", &y, mtab == 2 ? 0 : mtab == 1 ? 2 : 1);
+    int sw = (W - 2 * pad - DP(8)) / 4, ly0, ly1, total = 0;
+    int idx = mtab == 3 ? MS(3 + pod_view) : MS(mtab), pods_mode = mtab == 3;
+    const char *msg = NULL;
+    header(mtab == 1 ? "Radio" : mtab == 3 ? "Podcasts" : "Music", &y, mtab == 2 ? 0 : mtab == 0 ? 1 : 2);
     box(pad, y, W - pad, y + DP(48), DP(14), C_SURF, 255);
-    for (i = 0; i < 3; i++) {
-        int x0 = pad + DP(4) + i * sw;
-        if (i == mtab) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
-        text_c(x0, x0 + sw, y + DP(24), segs[i], 1, 15, i == mtab ? 0xFFFFFF : C_DIM);
-        hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, i, 0);
+    for (i = 0; i < 4; i++) {
+        int x0 = pad + DP(4) + i * sw, on = seg_tab[i] == mtab;
+        if (on) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
+        text_c(x0 + DP(2), x0 + sw - DP(2), y + DP(24), segs[i], 1, 13, on ? 0xFFFFFF : C_DIM);
+        hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, seg_tab[i], 0);
     }
     y += DP(58);
-    if (mtab != 2) {       /* the search box */
+    if (pods_mode && pod_view) {         /* back to the shows, and the show */
+        box(pad, y, W - pad, y + DP(44), DP(12), C_SURF, 255);
+        line(pad + DP(24), y + DP(16), pad + DP(18), y + DP(22), DP(2.5f), C_TEXT);
+        line(pad + DP(18), y + DP(22), pad + DP(24), y + DP(28), DP(2.5f), C_TEXT);
+        text(pad + DP(36), y + DP(12), pod_show, 1, 16, C_TEXT, W - 2 * pad - DP(90));
+        {
+            int st = pl_find(&pods, pod_feed) >= 0;
+            icon(st ? IC_STAR : IC_STAR_O, W - pad - DP(24), y + DP(22), DP(22), RGB(0xFF, 0xD1, 0x66));
+            hit_add(W - pad - DP(48), y, W - pad, y + DP(44), H_PODSTAR, 0, 0);
+        }
+        hit_add(pad, y, W - pad - DP(48), y + DP(44), H_PODBACK, 0, 0);
+        y += DP(52);
+        if (pod_th || !npod_eps) msg = pod_msg;
+    } else if (mtab != 2) {       /* the search box */
+        int has = mtab == 0 ? filter[0] != 0 : mtab == 1 ? (radio_what[0] && !radio_th) : (pod_what[0] && !pod_th);
         const char *shown = mtab == 0 ? (filter[0] ? filter : "Search the playlist") :
-                            (radio_what[0] && !radio_th ? radio_what : "Search 40,000 stations");
+                            mtab == 1 ? (has ? radio_what : "Search 40,000 stations") :
+                            (has ? pod_what : "Search podcasts");
         box(pad, y, W - pad, y + DP(44), DP(12), C_SURF, 255);
         icon(IC_SEARCH, pad + DP(22), y + DP(22), DP(18), C_DIM);
-        text(pad + DP(42), y + DP(12), shown, 0, 16, (mtab == 0 && filter[0]) || (mtab == 1 && radio_what[0]) ? C_TEXT : C_DIM, W - 2 * pad - DP(84));
-        if ((mtab == 0 && filter[0]) || (mtab == 1 && radio_what[0] && !radio_th)) {
+        text(pad + DP(42), y + DP(12), shown, 0, 16, has ? C_TEXT : C_DIM, W - 2 * pad - DP(84));
+        if (has) {
             icon(IC_X, W - pad - DP(22), y + DP(22), DP(16), C_DIM);
             hit_add(W - pad - DP(44), y, W - pad, y + DP(44), H_SEARCH, 1, 0);
             hit_add(pad, y, W - pad - DP(44), y + DP(44), H_SEARCH, 0, 0);
         } else hit_add(pad, y, W - pad, y + DP(44), H_SEARCH, 0, 0);
         y += DP(52);
+        if (mtab == 1 && (radio_th || !nstations)) msg = radio_msg;
+        if (pods_mode) {
+            if (pod_th || (pod_what[0] && !npod_shows)) msg = pod_msg;
+            else if (!pod_what[0] && pods.n) msg = "Your podcasts";
+            else if (pod_what[0]) msg = pod_msg;
+        }
     }
-    if (mtab == 1 && (radio_th || !nstations)) {
-        text(pad + DP(4), y, radio_msg, 0, 14, C_DIM, W - 2 * pad);
+    if (msg && msg[0]) {
+        text(pad + DP(4), y, msg, 0, 14, C_DIM, W - 2 * pad);
         y += DP(26);
     }
     ly0 = y;
@@ -1723,28 +1978,42 @@ static void draw_music(void)
     sc = scroll[idx];
     {
         int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, n = list_count(), row = 0;
+        int more = !(pods_mode && !pod_view);           /* shows open on a tap: no ... */
+        int tx = pad + DP(96), tw = W - pad - tx - (more ? DP(44) : DP(8));
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
         for (k = 0; k < n; k++) {
-            int ry, cur;
-            char sub[160], mark[8];
+            int ry, cur, hy0, hy1;
+            char sub[200], mark[8];
             const char *nm;
             if (!filter_ok(k)) continue;
             ry = ly0 + row * rowh - sc;
             row++;
             if (ry + rowh < ly0 || ry > ly1) continue;
+            hy0 = ry > ly0 ? ry : ly0;
+            hy1 = ry + rowh < ly1 ? ry + rowh : ly1;
             cur = app.cur >= 0 && app.cur < pl.n && !strcmp(row_loc(k), pl.it[app.cur].loc);
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 26), 255);
+            /* the star, first: one tap and it's a favourite */
+            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + DP(18), ry + rowh / 2, DP(24), RGB(0xFF, 0xD1, 0x66));
+            hit_add(pad - DP(8), hy0, pad + DP(38), hy1, H_ROWSTAR, k, 0);
             if (mtab == 0) sprintf(mark, "%d", k + 1);
-            else strcpy(mark, mtab == 1 ? "R" : "\xa4");
-            box(pad, ry + DP(10), pad + DP(44), ry + DP(54), DP(10), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
-            text_c(pad, pad + DP(44), ry + DP(32), mark, 1, 14, C_BG);
+            else strcpy(mark, mtab == 1 ? "R" : mtab == 3 ? (pod_view ? "\xbb" : "P") : "\xa4");
+            box(pad + DP(40), ry + DP(10), pad + DP(84), ry + DP(54), DP(10), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
+            text_c(pad + DP(40), pad + DP(84), ry + DP(32), mark, 1, 14, C_BG);
             nm = row_name(k);
             sub[0] = 0;
             if (mtab == 1) {
                 if (stations[k].bitrate) sprintf(sub, "MP3 %d kbps%s%s", stations[k].bitrate, stations[k].country[0] ? " \xb7 " : "", stations[k].country);
                 else aw_strlcpy(sub, stations[k].country, sizeof(sub));
+            } else if (pods_mode && !pod_view) {
+                aw_strlcpy(sub, pod_listing_starred() ? "Your podcast" : pod_shows[k].author, sizeof(sub));
+            } else if (pods_mode) {
+                const struct Episode *e = &pod_eps[k];
+                if (e->secs >= 3600) snprintf(sub, sizeof(sub), "%s%s%ld h %02ld min", e->date, e->date[0] ? " \xb7 " : "", e->secs / 3600, e->secs / 60 % 60);
+                else if (e->secs > 0) snprintf(sub, sizeof(sub), "%s%s%ld min", e->date, e->date[0] ? " \xb7 " : "", (e->secs + 30) / 60);
+                else aw_strlcpy(sub, e->date, sizeof(sub));
             } else {
                 const char *loc = row_loc(k);
                 aw_strlcpy(sub, !aw_strnicmp(loc, "http", 4) ? "Stream" : !strncmp(loc, "content:", 8) ? "On this device" : "File", sizeof(sub));
@@ -1752,22 +2021,30 @@ static void draw_music(void)
             {   /* "Artist - Title": the title on top, the artist under it */
                 const char *dash = strstr(nm, " - ");
                 char top[AW_STR];
-                if (dash && mtab != 1) {
+                if (pods_mode && pod_view) aw_strlcpy(top, pod_eps[k].title, sizeof(top));
+                else if (dash && mtab != 1 && !pods_mode) {
                     aw_strlcpy(top, dash + 3, sizeof(top));
                     aw_strlcpy(sub, nm, sizeof(sub));
                     if ((long)(dash - nm) < (long)sizeof(sub)) sub[dash - nm] = 0;
                 } else aw_strlcpy(top, nm, sizeof(top));
-                text(pad + DP(56), ry + DP(12), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, W - 2 * pad - DP(100));
-                text(pad + DP(56), ry + DP(35), sub, 0, 13, C_DIM, W - 2 * pad - DP(100));
+                text(tx, ry + DP(12), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
+                text(tx, ry + DP(35), sub, 0, 13, C_DIM, tw);
             }
-            icon(IC_DOTS, W - pad - DP(18), ry + rowh / 2, DP(18), C_DIM);
-            hit_add(pad, ry > ly0 ? ry : ly0, W - pad - DP(44), ry + rowh < ly1 ? ry + rowh : ly1, H_ROW, k, 0);
-            hit_add(W - pad - DP(44), ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_ROWMORE, k, 0);
+            if (more) {
+                icon(IC_DOTS, W - pad - DP(18), ry + rowh / 2, DP(18), C_DIM);
+                hit_add(W - pad - DP(44), hy0, W, hy1, H_ROWMORE, k, 0);
+                hit_add(pad + DP(38), hy0, W - pad - DP(44), hy1, H_ROW, k, 0);
+            } else {
+                icon(IC_CHEV, W - pad - DP(14), ry + rowh / 2, DP(14), C_DIM);
+                hit_add(pad + DP(38), hy0, W, hy1, H_ROW, k, 0);
+            }
         }
         total = row * rowh;
         if (!row) {
             const char *e = mtab == 0 ? (filter[0] ? "Nothing in the playlist matches" : "The playlist is empty: press Add") :
-                            mtab == 1 ? "" : "No favourites yet: the star on the player, or ... on a row";
+                            mtab == 1 ? "" :
+                            mtab == 3 ? (pod_view || pod_th || pod_what[0] ? "" : "Search for a podcast; star one to keep it here") :
+                            "No favourites yet: tap a star";
             text_c(pad, W - pad, ly0 + DP(40), e, 0, 15, C_DIM);
         }
         R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
@@ -1786,7 +2063,7 @@ static void draw_music(void)
         else snprintf(tm, sizeof(tm), "%s", ps.state == PS_STOPPED ? "Stopped" : e);
         text(px0 + DP(64), my0 + DP(34), tm, 0, 13, RGB(0xB9, 0xB4, 0xD0), px1 - px0 - DP(130));
         hit_add(px0, my0, px1 - DP(60), my1, H_MINI, 0, 0);
-        disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACC, 255);
+        button_disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACC, C_ACC, 190);
         icon(is_playing() ? (ps.stream ? IC_STOP : IC_PAUSE) : IC_PLAY, px1 - DP(34) + (is_playing() ? 0 : DP(2)), (my0 + my1) / 2, DP(20), C_ONACC);
         hit_add(px1 - DP(60), my0, px1, my1, H_MINIPLAY, 0, 0);
     }
@@ -1826,7 +2103,7 @@ static void toggle_row(int x0, int x1, int y, const char *label, int on, int arg
     int sw = DP(52), sh = DP(30), sx = x1 - sw, sy = y + (DP(50) - sh) / 2;
     text(x0, y + DP(15), label, 0, 16, C_TEXT, x1 - x0 - sw - DP(10));
     box(sx, sy, sx + sw, sy + sh, sh / 2, on ? C_ACC : C_SURF2, 255);
-    disc(on ? sx + sw - sh / 2 : sx + sh / 2, sy + sh / 2, sh / 2 - DP(3), 0xFFFFFF, 255);
+    button_disc(on ? sx + sw - sh / 2 : sx + sh / 2, sy + sh / 2, sh / 2 - DP(3), 0xFFFFFF, C_ACC, 0);
     if (!last) box(x0, y + DP(50) - 1, x1, y + DP(50), 0, C_LINE, 255);
     hit_add(x0, y, x1, y + DP(50), H_TOGGLE, arg, 0);
 }
@@ -1895,12 +2172,13 @@ static void draw_settings(void)
     }
 
     /* switches */
-    box(x0, y, x1, y + 4 * DP(50) + DP(8), DP(16), C_SURF, 255);
-    toggle_row(x0 + in, x1 - in, y + DP(4), "Shuffle", app.shuffle, 0, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(54), "Repeat the playlist", app.repeat, 1, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(104), "Move long titles", app.title_move, 2, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(154), "Keep the screen on", app.keep_on, 3, 1);
-    y += 4 * DP(50) + DP(20);
+    box(x0, y, x1, y + 5 * DP(50) + DP(8), DP(16), C_SURF, 255);
+    toggle_row(x0 + in, x1 - in, y + DP(4), "Brushed metal buttons", app.metal, 4, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(54), "Shuffle", app.shuffle, 0, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(104), "Repeat the playlist", app.repeat, 1, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(154), "Move long titles", app.title_move, 2, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(204), "Keep the screen on", app.keep_on, 3, 1);
+    y += 5 * DP(50) + DP(20);
 
     /* more */
     box(x0, y, x1, y + 3 * DP(50) + DP(8), DP(16), C_SURF, 255);
@@ -2021,17 +2299,26 @@ static void tap(const struct Hit *h, int x, int y)
     case H_FAV: toggle_fav(); break;
     case H_VIS: set_style(app.mode + 1); break;
     case H_SEG:
+        if (mtab == 3 && h->arg == 3 && pod_view) pod_view = 0;     /* tapped again: back to the shows */
         mtab = h->arg;
         if (mtab == 1 && !nstations && !radio_th) radio_search("");
         break;
     case H_ADD:
         if (mtab == 0) sheet_open(SH_ADD, 0);
         else if (mtab == 1) text_entry(TE_SEARCH, "Search the radio stations");
+        else if (mtab == 3) text_entry(TE_PODCAST, "Search podcasts");
         break;
     case H_SEARCH:
-        if (h->arg == 1) { if (mtab == 0) filter[0] = 0; else { radio_what[0] = 0; radio_search(""); } }
+        if (h->arg == 1) {
+            if (mtab == 0) filter[0] = 0;
+            else if (mtab == 3) pod_search("");
+            else { radio_what[0] = 0; radio_search(""); }
+        } else if (mtab == 3) text_entry(TE_PODCAST, "Search podcasts");
         else text_entry(mtab == 0 ? TE_FILTER : TE_SEARCH, mtab == 0 ? "Search the playlist" : "Search the radio stations");
         break;
+    case H_ROWSTAR: row_star(h->arg); break;
+    case H_PODBACK: pod_view = 0; break;
+    case H_PODSTAR: pod_star(pod_feed, pod_show); break;
     case H_ROW: list_play(h->arg); break;
     case H_ROWMORE: sheet_open(SH_ROW, h->arg); break;
     case H_MINI: screen = SCR_PLAYER; break;
@@ -2050,7 +2337,8 @@ static void tap(const struct Hit *h, int x, int y)
         if (h->arg == 0) app.shuffle = !app.shuffle;
         else if (h->arg == 1) app.repeat = !app.repeat;
         else if (h->arg == 2) app.title_move = !app.title_move;
-        else { app.keep_on = !app.keep_on; if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver(); }
+        else if (h->arg == 3) { app.keep_on = !app.keep_on; if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver(); }
+        else app.metal = !app.metal;
         break;
     case H_SKINROW: sheet_open(SH_SKIN, 0); break;
     case H_URLROW: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
@@ -2205,6 +2493,7 @@ static void go_back(void)
 {
     if (te_kind) text_done(0);
     else if (sheet) sheet = SH_NONE;
+    else if (screen == SCR_MUSIC && mtab == 3 && pod_view) pod_view = 0;
     else if (screen != SCR_PLAYER) screen = SCR_PLAYER;
     else {
 #ifdef __ANDROID__
@@ -2258,7 +2547,8 @@ int main(int argc, char **argv)
     if (app.skin[0] && skin_load(app.skin)) apply_window_mode();
     else app.skin[0] = 0;
     if (getenv("AW_SCREEN")) screen = atoi(getenv("AW_SCREEN")) % NSCR;      /* (previews) */
-    if (getenv("AW_TAB")) { mtab = atoi(getenv("AW_TAB")) % 3; if (mtab == 1) radio_search(""); }
+    if (getenv("AW_TAB")) { mtab = atoi(getenv("AW_TAB")) % 4; if (mtab == 1) radio_search(""); }
+    if (getenv("AW_POD")) pod_search(getenv("AW_POD"));          /* (previews) */
     if (argc > 1) { int k = pl_find(&pl, argv[1]); if (k < 0) { pl_add(&pl, argv[1], NULL); k = pl.n - 1; } play_index(k); }
 
     next_tick = SDL_GetTicks();
@@ -2322,6 +2612,7 @@ int main(int argc, char **argv)
             if (!in_background) {
                 update_vis();
                 radio_poll();
+                pod_poll();
                 scroll_fling();
                 render_frame();
             }

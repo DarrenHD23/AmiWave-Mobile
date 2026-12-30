@@ -576,7 +576,7 @@ static size_t mem_put(char *buf, size_t sz, size_t n, void *ud)
     struct Mem *m = ud;
     size_t len = sz * n;
     char *q;
-    if (m->n + (long)len > 8 * 1024 * 1024) return 0;
+    if (m->n + (long)len > 32 * 1024 * 1024) return 0;      /* (long podcast feeds) */
     q = realloc(m->p, (size_t)(m->n + (long)len + 1));
     if (!q) return 0;
     m->p = q;
@@ -598,7 +598,9 @@ char *aw_http_get(const char *url, long *len)
     curl_easy_setopt(h, CURLOPT_URL, url);
     curl_easy_setopt(h, CURLOPT_USERAGENT, "AmiWave/" AW_VERSION);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");       /* gzip: feeds are big */
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, mem_put);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &m);
     set_ca(h);
