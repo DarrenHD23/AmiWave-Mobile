@@ -32,7 +32,20 @@ The tab bar at the bottom has five screens:
 - **Podcasts**: search Apple's podcast directory; tap a show for its
   episodes, tap one to play it. Star a show to keep it under Your podcasts
   (the list you see with no search), star an episode for the favourites.
-- **Visuals**: every style as a live preview; tap one to use it.
+- **Cover art**: the Player shows the cover of what's playing: the MP3's
+  own picture, a podcast's show picture, or for a radio station (and MP3s
+  without one) the cover Apple's directory has for the artist and song
+  (Settings: Look up cover art online). The background takes its colour.
+  Tap the cover, or Visualiser at the top, for the visualiser.
+- **Visuals**: every style as a live preview; tap one to use it. Among them
+  three for workouts: *beat pulse* (the song's tempo, worked out from its
+  bass, as steps a minute, rings on each beat, time on the beat), *intervals*
+  (8 rounds of 40 s work and 20 s rest over a fiery spectrum, with a max
+  effort line and prompts) and *energy climb* (a meter from the music's
+  loudness and tempo, levels, song streaks above 120 BPM, and a chart of
+  the workout against your best).
+- The block styles (LED spectrum, LED blocks, Classic, Dot matrix) keep
+  their blocks square on a phone's taller picture: more rows.
 - **Settings**: colours, the equaliser and its presets, brushed metal
   buttons (tinted with the colours; off for flat ones), shuffle, repeat,
   moving titles, keep the screen on, Winamp skin, stream address, About.

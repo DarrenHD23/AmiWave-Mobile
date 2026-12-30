@@ -114,6 +114,7 @@ int podcast_search(const char *what, struct Podcast *out, int max, char *err, in
                 if (!strcmp(key, "collectionName")) aw_strlcpy(s.name, val, sizeof(s.name));
                 else if (!strcmp(key, "artistName")) aw_strlcpy(s.author, val, sizeof(s.author));
                 else if (!strcmp(key, "feedUrl")) aw_strlcpy(s.feed, val, sizeof(s.feed));
+                else if (!strcmp(key, "artworkUrl600")) aw_strlcpy(s.art, val, sizeof(s.art));
             } else k = json_skip(k, e);
             while (k < e && (*k == ',' || *k == ' ' || *k == '\n' || *k == '\r')) k++;
         }
@@ -237,7 +238,8 @@ static long dur_secs(const char *d)
     return a + n;
 }
 
-int podcast_episodes(const char *feed, struct Episode *out, int max, char *title, int titlelen, char *err, int errlen)
+int podcast_episodes(const char *feed, struct Episode *out, int max, char *title, int titlelen,
+                     char *art, int artlen, char *err, int errlen)
 {
     char *body;
     const char *p, *end, *first;
@@ -250,6 +252,15 @@ int podcast_episodes(const char *feed, struct Episode *out, int max, char *title
     if (title) {
         title[0] = 0;
         xml_tag(body, first ? first : end, "title", title, titlelen);
+    }
+    if (art) {      /* the show's picture: <itunes:image href=...>, else <image><url> */
+        const char *im = strstr(body, "<itunes:image");
+        art[0] = 0;
+        if (im && (!first || im < first)) xml_attr(im, first ? first : end, "href", art, artlen);
+        if (!art[0]) {
+            const char *ib = strstr(body, "<image>");
+            if (ib && (!first || ib < first)) xml_tag(ib, first ? first : end, "url", art, artlen);
+        }
     }
     p = first;
     while (p && p < end && n < max) {

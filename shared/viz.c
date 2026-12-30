@@ -184,13 +184,15 @@ void viz_draw(struct Viz *v, const struct VizCanvas *cv, int style, int X, int Y
     }
 
     case 4: {   /* LED blocks */
-        int n = 24, rows = 8, bw = iw / n, w = bw * 78 / 100, rh = ih / rows;
+        /* blocks about square on a phone's taller panel: more rows */
+        int n = 24, bw = iw / n, w = bw * 78 / 100, rows = w + 3 * d > 0 ? imin(32, imax(8, ih / (w + 3 * d))) : 8, rh = ih / rows;
         for (i = 0; i < n; i++) {
             int on = (v->lv[i * N / n] * rows + ONE / 2) / ONE;
             for (k = 0; k < rows; k++) {
                 int yb = bot - k * rh;
-                if (k < on) cv->rrect(cx, x0 + i * bw, yb - rh + 3 * d / 2, x0 + i * bw + w, yb - 3 * d / 2, 2 * d, col(cs, k * ONE / (rows - 1)), 255);
-                else cv->rrect(cx, x0 + i * bw, yb - rh + 3 * d / 2, x0 + i * bw + w, yb - 3 * d / 2, 2 * d, WHITE, 15);
+                int rr = imin(2 * d, w / 5);
+                if (k < on) cv->rrect(cx, x0 + i * bw, yb - rh + 3 * d / 2, x0 + i * bw + w, yb - 3 * d / 2, rr, col(cs, k * ONE / (rows - 1)), 255);
+                else cv->rrect(cx, x0 + i * bw, yb - rh + 3 * d / 2, x0 + i * bw + w, yb - 3 * d / 2, rr, WHITE, 15);
             }
         }
         break;
@@ -283,7 +285,7 @@ void viz_draw(struct Viz *v, const struct VizCanvas *cv, int style, int X, int Y
     }
 
     case 11: {  /* classic (peak drop) */
-        int cw = iw / N, rows = 14, rh = ih / rows;
+        int cw = iw / N, rows = cw > 0 ? imin(48, imax(14, ih * 10 / (cw * 6))) : 14, rh = ih / rows;
         for (i = 0; i < N; i++) {
             int on = (v->lv[i] * rows + ONE / 2) / ONE, pp = imin(rows, (v->pk[i] * rows + ONE / 2) / ONE);
             for (k = 0; k < on; k++)
@@ -308,7 +310,7 @@ void viz_draw(struct Viz *v, const struct VizCanvas *cv, int style, int X, int Y
     }
 
     case 13: {  /* dot matrix */
-        int cols = 32, rows = 7, cw = iw / cols, rh = ih / rows, rd = imin(cw, rh) * 36 / 100;
+        int cols = 32, cw = iw / cols, rows = cw > 0 ? imin(32, imax(7, ih / cw)) : 7, rh = ih / rows, rd = imin(cw, rh) * 36 / 100;
         for (i = 0; i < cols; i++) {
             int on = (v->lv[i * N / cols] * rows + ONE / 2) / ONE;
             for (k = 0; k < rows; k++) {

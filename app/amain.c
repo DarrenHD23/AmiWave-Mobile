@@ -49,7 +49,12 @@ static const signed char eq_preset[NEQ][10] = {
 };
 static const char *const eq_name[NEQ] = { "Flat", "Bass boost", "Treble boost", "Loudness", "Vocal", "Rock" };
 
-/* app.mode: the visualiser, 0 AmiWave's LED wall, 1..18 the others (viz.c) */
+/* app.mode: the visualiser, 0 AmiWave's LED wall, 1..18 the others (viz.c),
+   then the workout ones (19 beat pulse, 20 intervals, 21 energy climb) */
+#define NWORKOUT 3
+#define W_BEAT (VIZ_STYLES)
+#define W_INTERVAL (VIZ_STYLES + 1)
+#define W_ENERGY (VIZ_STYLES + 2)
 
 /* ---- the app's settings and lists --------------------------------------- */
 
@@ -63,7 +68,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal;
+    int cur, keep_on, metal, show_art, art_online, wbest;
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
 } app;
@@ -196,10 +201,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "cur=%d\nkeepon=%d\nmetal=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "cur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.cur, app.keep_on, app.metal, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -210,7 +215,7 @@ static void prefs_save(void)
 static void prefs_load(void)
 {
     char path[1200], *b, *p;
-    app.theme = 0; app.mode = 0; app.volume = 48; app.title_move = 1; app.metal = 1;
+    app.theme = 0; app.mode = 0; app.volume = 48; app.title_move = 1; app.metal = 1; app.show_art = 1; app.art_online = 1;
     app.skin_half = 4; app.skin_eq = 1; app.skin_pl = 1; app.skin_smooth = 1;
     app.cur = -1; app.x = app.y = -1; app.w = 520; app.h = 270;
     app.lx = app.ly = -1; app.lw = 420; app.lh = 480;
@@ -239,6 +244,9 @@ static void prefs_load(void)
             else if (!strcmp(p, "cur")) app.cur = atoi(v);
             else if (!strcmp(p, "keepon")) app.keep_on = atoi(v);
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
+            else if (!strcmp(p, "showart")) app.show_art = atoi(v);
+            else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
+            else if (!strcmp(p, "wbest")) app.wbest = atoi(v);
             else if (!strcmp(p, "win")) sscanf(v, "%d %d %d %d", &app.x, &app.y, &app.w, &app.h);
             else if (!strcmp(p, "listwin")) sscanf(v, "%d %d %d %d", &app.lx, &app.ly, &app.lw, &app.lh);
             else if (!strcmp(p, "eq")) {
@@ -249,7 +257,7 @@ static void prefs_load(void)
         }
         free(b);
     }
-    if (app.mode < 0 || app.mode >= VIZ_STYLES) app.mode = 0;
+    if (app.mode < 0 || app.mode >= VIZ_STYLES + NWORKOUT) app.mode = 0;
     if (app.volume < 0 || app.volume > 64) app.volume = 48;
     if (app.skin_half < 2 || app.skin_half > 4) app.skin_half = 2;
     if (app.eq_p < 0 || app.eq_p >= NEQ) app.eq_p = 0;
@@ -774,7 +782,7 @@ static int npod_eps, pod_eres_n;
 static char pod_what[256];               /* the search; empty: the starred podcasts */
 static char pod_msg[160] = "";
 static char pod_show[128], pod_feed[512]; /* the show whose episodes are shown */
-static char pod_res_title[128], pod_err[128];
+static char pod_res_title[128], pod_err[128], pod_res_art[512], pod_art[512];
 static SDL_Thread *pod_th;
 static volatile int pod_done;
 static int pod_job;                      /* 1 search, 2 episodes */
@@ -783,7 +791,8 @@ static int pod_thread(void *ud)
 {
     (void)ud;
     if (pod_job == 1) pod_res_n = podcast_search(pod_what, pod_res, PODCAST_MAX, pod_err, sizeof(pod_err));
-    else pod_eres_n = podcast_episodes(pod_feed, pod_eres, EPISODE_MAX, pod_res_title, sizeof(pod_res_title), pod_err, sizeof(pod_err));
+    else pod_eres_n = podcast_episodes(pod_feed, pod_eres, EPISODE_MAX, pod_res_title, sizeof(pod_res_title),
+                                       pod_res_art, sizeof(pod_res_art), pod_err, sizeof(pod_err));
     pod_done = 1;
     return 0;
 }
@@ -806,6 +815,7 @@ static void pod_open(const char *feed, const char *name)
     aw_strlcpy(pod_feed, feed, sizeof(pod_feed));
     aw_strlcpy(pod_show, name, sizeof(pod_show));
     snprintf(pod_msg, sizeof(pod_msg), "Fetching the episodes...");
+    pod_res_art[0] = 0;
     pod_view = 1;
     npod_eps = 0;
     scroll[MS(4)] = 0;
@@ -829,6 +839,7 @@ static void pod_poll(void)
         npod_eps = pod_eres_n;
         memcpy(pod_eps, pod_eres, sizeof(pod_eps[0]) * (size_t)pod_eres_n);
         if (pod_res_title[0] && !pod_show[0]) aw_strlcpy(pod_show, pod_res_title, sizeof(pod_show));
+        if (pod_res_art[0]) aw_strlcpy(pod_art, pod_res_art, sizeof(pod_art));
         if (npod_eps) snprintf(pod_msg, sizeof(pod_msg), "%d episodes", npod_eps);
         else aw_strlcpy(pod_msg, pod_err, sizeof(pod_msg));
     }
@@ -852,6 +863,95 @@ static void fav_star(const char *loc, const char *name)
     list_save(&favs, "favourites.m3u");
 }
 
+/* ---- cover art: for what's playing, in a thread ----------------------------
+   A podcast episode: its show's picture (remembered when it was started);
+   a file: the MP3's own picture, else (Settings: look up online) Apple's
+   directory by its artist and title; a station: the directory by the
+   artist and song it sends. Cleared when the song changes. */
+static rgb_t mixc(rgb_t a, rgb_t b, int k);
+static uint32_t *art_img;               /* ART_SIZE square, or NULL */
+static rgb_t art_avg;
+static char art_have[1400];             /* the key art_img is for */
+static char art_asked[1400];            /* the key the thread works on */
+static SDL_Thread *art_th;
+static volatile int art_done;
+static uint32_t *art_res;
+static char art_j_loc[1024], art_j_what[400], art_j_url[512];
+static int art_j_stream, art_j_online;
+static struct { char loc[512], url[512]; } art_hints[32];
+static int art_nhints;
+
+static void art_hint(const char *loc, const char *url)
+{
+    int i;
+    if (!url || !url[0]) return;
+    for (i = 0; i < art_nhints; i++) if (!strcmp(art_hints[i].loc, loc)) break;
+    if (i == art_nhints) {
+        if (art_nhints < 32) art_nhints++;
+        else { memmove(art_hints, art_hints + 1, sizeof(art_hints[0]) * 31); i = 31; }
+    }
+    aw_strlcpy(art_hints[i].loc, loc, sizeof(art_hints[0].loc));
+    aw_strlcpy(art_hints[i].url, url, sizeof(art_hints[0].url));
+}
+
+static const char *art_hint_for(const char *loc)
+{
+    int i;
+    for (i = 0; i < art_nhints; i++) if (!strcmp(art_hints[i].loc, loc)) return art_hints[i].url;
+    return NULL;
+}
+
+static int art_thread(void *ud)
+{
+    uint32_t *im = NULL;
+    (void)ud;
+    if (art_j_url[0]) im = art_from_url(art_j_url);
+    if (!im && !art_j_stream && aw_strnicmp(art_j_loc, "http", 4)) im = art_from_file(art_j_loc);
+    if (!im && art_j_online && art_j_what[0]) im = art_lookup(art_j_what, 0);
+    art_res = im;
+    art_done = 1;
+    return 0;
+}
+
+static void art_poll(void)
+{
+    char key[1400], what[400];
+    const char *loc;
+    if (art_th && art_done) {
+        SDL_WaitThread(art_th, NULL);
+        art_th = NULL;
+        free(art_img);
+        art_img = art_res;
+        art_res = NULL;
+        aw_strlcpy(art_have, art_asked, sizeof(art_have));
+        if (art_img) {          /* the average colour, a little brighter */
+            unsigned long r = 0, g = 0, b = 0;
+            int i;
+            for (i = 0; i < ART_SIZE * ART_SIZE; i += 7) { r += art_img[i] >> 16 & 255; g += art_img[i] >> 8 & 255; b += art_img[i] & 255; }
+            i = ART_SIZE * ART_SIZE / 7 + 1;
+            art_avg = mixc(RGB(r / i, g / i, b / i), 0xFFFFFF, 30);
+        }
+    }
+    if (app.cur < 0 || app.cur >= pl.n) return;
+    loc = pl.it[app.cur].loc;
+    what[0] = 0;
+    if (ps.artist[0] && ps.title[0]) snprintf(what, sizeof(what), "%s %s", ps.artist, ps.title);
+    else if (ps.stream && ps.title[0] && strstr(ps.title, " - ")) aw_strlcpy(what, ps.title, sizeof(what));
+    /* a file's art doesn't change with its title: only a stream's does */
+    snprintf(key, sizeof(key), "%s|%s", loc, ps.stream && !art_hint_for(loc) ? what : "");
+    if (!strcmp(key, art_asked) || art_th) return;
+    if (strcmp(key, art_have)) { free(art_img); art_img = NULL; art_have[0] = 0; }
+    aw_strlcpy(art_asked, key, sizeof(art_asked));
+    aw_strlcpy(art_j_loc, loc, sizeof(art_j_loc));
+    aw_strlcpy(art_j_what, what, sizeof(art_j_what));
+    aw_strlcpy(art_j_url, art_hint_for(loc) ? art_hint_for(loc) : "", sizeof(art_j_url));
+    art_j_stream = ps.stream || !aw_strnicmp(loc, "http", 4);
+    art_j_online = app.art_online;
+    if (!art_j_url[0] && art_j_stream && !what[0]) { aw_strlcpy(art_have, key, sizeof(art_have)); return; }   /* nothing to go on */
+    art_done = 0;
+    art_th = SDL_CreateThread(art_thread, "AmiWave art", NULL);
+}
+
 /* ---- skins: choosing one ---------------------------------------------------- */
 
 
@@ -867,7 +967,7 @@ static void apply_window_mode(void)
 #endif
         skinwin_smooth = app.skin_smooth;
         skin_resize();
-        sk_vis = app.visoff ? 2 : app.mode > 0 ? SKV_STYLE + app.mode - 1 : 0;
+        sk_vis = app.visoff ? 2 : app.mode > 0 && app.mode < VIZ_STYLES ? SKV_STYLE + app.mode - 1 : 0;
     } else if (!want && skin_mode) {
         skin_mode = 0;
         skinwin_free(&skw);
@@ -1030,6 +1130,114 @@ static void skin_move(int x, int y)
 
 static unsigned long frame_no;          /* 50 a second */
 
+/* ---- the beat and the workout ----------------------------------------------
+   The tempo from the bass: the rise in the lowest bands' level, 50 times a
+   second, kept for 10 s; every half second its autocorrelation over the
+   lags of 80..180 BPM picks the period. A beat is a rise well over the
+   recent average, at least 0.6 of a period after the last. The workout
+   counts only while music plays. */
+#define FLUX_N 512
+static struct {
+    float flux[FLUX_N]; int fpos, fcount;
+    float prev, avg;
+    float bpm, conf;                    /* smoothed; 0..1 how sure */
+    int since_beat;                     /* pictures since the last beat */
+    float pulse;                        /* 1 on a beat, falling */
+    float loud;                         /* 0..1, smoothed */
+    unsigned long elapsed, onbeat;      /* ms of workout, of music on a steady beat */
+    unsigned long int_start;            /* the intervals' start (elapsed) */
+    int songs, streak, last_cur;
+    float song_bpm_sum; int song_bpm_n;
+    unsigned char hist[240]; int nhist;  /* energy every 5 s */
+    unsigned long hist_next;
+    float esum; long en;
+} wk = { .last_cur = -2 };
+
+static int workout_energy(void)
+{
+    float t = wk.bpm > 0 ? (wk.bpm - 80) / 100.0f : 0;
+    float e;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    e = 0.62f * wk.loud + 0.38f * t * (wk.conf > 0.3f ? 1 : 0.5f);
+    return (int)(e * 100 + 0.5f);
+}
+
+static void workout_step(void)
+{
+    float e = 0, f, mean = 0;
+    int i, playing = ps.state == PS_PLAYING;
+    long all = 0;
+    for (i = 0; i < 4; i++) e += vis.level[i] / (float)(vis.nrows * 256);
+    for (i = 0; i < VIZ_BANDS; i++) all += vis.level[i];
+    f = e - wk.prev;
+    wk.prev = e;
+    if (f < 0 || !playing) f = 0;
+    wk.flux[wk.fpos] = f;
+    wk.fpos = (wk.fpos + 1) % FLUX_N;
+    if (wk.fcount < FLUX_N) wk.fcount++;
+    wk.avg = wk.avg * 0.97f + f * 0.03f;
+    wk.loud = wk.loud * 0.95f + 0.05f * (playing ? (float)all / (VIZ_BANDS * vis.nrows * 256.0f) * 1.6f : 0);
+    if (wk.loud > 1) wk.loud = 1;
+    wk.pulse *= 0.86f;
+    wk.since_beat++;
+    {
+        int per = wk.bpm > 0 ? (int)(3000 / wk.bpm) : 25;
+        if (playing && f > wk.avg * 1.8f + 0.02f && wk.since_beat > per * 6 / 10) { wk.pulse = 1; wk.since_beat = 0; }
+    }
+    if (playing && wk.fcount >= 250 && frame_no % 25 == 0) {
+        float best = 0, sum = 0, lagv[40];
+        int lag, bl = 0, n = wk.fcount;
+        for (i = 0; i < n; i++) mean += wk.flux[i];
+        mean /= n;
+        for (lag = 16; lag <= 38; lag++) {
+            float acc = 0;
+            for (i = lag; i < n; i++) {
+                int a = (wk.fpos - 1 - i + 2 * FLUX_N) % FLUX_N, b = (wk.fpos - 1 - i + lag + 2 * FLUX_N) % FLUX_N;
+                acc += (wk.flux[a] - mean) * (wk.flux[b] - mean);
+            }
+            lagv[lag] = acc;
+            sum += acc > 0 ? acc : 0;
+            if (acc > best) { best = acc; bl = lag; }
+        }
+        if (bl && best > 0) {
+            /* a bit finer than a whole picture: the peak's parabola */
+            float y0 = bl > 16 ? lagv[bl - 1] : best, y2 = bl < 38 ? lagv[bl + 1] : best;
+            float dd = y0 - 2 * best + y2, off = dd < 0 ? 0.5f * (y0 - y2) / dd : 0;
+            float bpm = 3000.0f / (bl + off), conf = sum > 0 ? best / sum * 4 : 0;
+            if (bpm < 90) bpm *= 2;
+            if (conf > 1) conf = 1;
+            if (wk.bpm <= 0 || fabsf(bpm - wk.bpm) > 12) wk.bpm = wk.conf < 0.25f || wk.bpm <= 0 ? bpm : wk.bpm * 0.7f + bpm * 0.3f;
+            else wk.bpm = wk.bpm * 0.8f + bpm * 0.2f;
+            wk.conf = wk.conf * 0.7f + conf * 0.3f;
+        }
+    }
+    if (!playing) { if (ps.state != PS_PAUSED) wk.conf *= 0.99f; return; }
+    wk.elapsed += 20;
+    if (wk.conf > 0.35f && wk.since_beat < (wk.bpm > 0 ? 3000 / wk.bpm * 3 / 2 : 40)) wk.onbeat += 20;
+    if (wk.bpm > 0) { wk.song_bpm_sum += wk.bpm; wk.song_bpm_n++; }
+    if (app.cur != wk.last_cur) {
+        if (wk.last_cur != -2) {
+            float avg = wk.song_bpm_n ? wk.song_bpm_sum / wk.song_bpm_n : 0;
+            wk.songs++;
+            wk.streak = avg >= 120 ? wk.streak + 1 : 0;
+        }
+        wk.last_cur = app.cur;
+        wk.song_bpm_sum = 0;
+        wk.song_bpm_n = 0;
+    }
+    wk.esum += (float)workout_energy();
+    wk.en++;
+    if (wk.elapsed >= wk.hist_next) {
+        int ev = wk.en ? (int)(wk.esum / wk.en) : 0;
+        if (wk.nhist == 240) { memmove(wk.hist, wk.hist + 1, 239); wk.nhist--; }
+        wk.hist[wk.nhist++] = (unsigned char)ev;
+        wk.esum = 0; wk.en = 0;
+        wk.hist_next = wk.elapsed + 5000;
+        if (ev > app.wbest && wk.elapsed > 60000) app.wbest = ev;
+    }
+}
+
 static void update_vis(void)
 {
     int bands[VIZ_BANDS], peaks[VIZ_BANDS], i;
@@ -1040,6 +1248,7 @@ static void update_vis(void)
         else vis_update_idle(&vis);
     }
     viz_ms += 20;
+    workout_step();
     if (seek_show > 0 && (frame_no & 1)) seek_show--;
     /* (the cards on Visuals show every style: always moved on) */
     /* the other styles' motion (rings, particles, the waterfall) is set
@@ -1385,7 +1594,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 /* ---- what can be touched ---------------------------------------------------- */
 
 enum {
-    H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS,
+    H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG,
     H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL
@@ -1605,21 +1814,255 @@ static void cv_line(void *c, int x0, int y0, int x1, int y1, int t, uint32_t col
 }
 static void cv_poly(void *c, const int *p, int n, uint32_t col, int a) { rg_poly((struct RBuf *)c, p, n, col, a); }
 
-#define NSTYLES VIZ_STYLES          /* 0: AmiWave's LED wall, 1..18 the others */
+#define NSTYLES (VIZ_STYLES + NWORKOUT)   /* 0: AmiWave's LED wall, 1..18 the others, the workouts */
 
-static const char *style_name(int s) { return s == 0 ? "LED spectrum" : viz_style_names[s]; }
+static const char *style_name(int s)
+{
+    static const char *const wn[NWORKOUT] = { "Workout: beat pulse", "Workout: intervals", "Workout: energy climb" };
+    return s == 0 ? "LED spectrum" : s >= VIZ_STYLES ? wn[s - VIZ_STYLES] : viz_style_names[s];
+}
 
 /* the visualiser in the box x, y, w, h */
+/* ---- cover art, drawn -------------------------------------------------------- */
+
+/* the art as a square of side `side` at x,y with rounded corners */
+static void draw_art(int x, int y, int side, int rad)
+{
+    int bx0 = x, by0 = y, bx1 = x + side, by1 = y + side, i, j;
+    float r = (float)rad, hs = side * 0.5f, cxf = x + hs, cyf = y + hs;
+    if (!art_img || side < 2) return;
+    if (R.cx1) { if (bx0 < R.cx0) bx0 = R.cx0; if (by0 < R.cy0) by0 = R.cy0; if (bx1 > R.cx1) bx1 = R.cx1; if (by1 > R.cy1) by1 = R.cy1; }
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > R.w) bx1 = R.w;
+    if (by1 > R.h) by1 = R.h;
+    for (j = by0; j < by1; j++) {
+        uint32_t *row = R.px + (long)j * R.w;
+        const uint32_t *src = art_img + (long)((j - y) * ART_SIZE / side) * ART_SIZE;
+        float py = j + 0.5f, qy = fabsf(py - cyf) - (hs - r), my = qy > 0 ? qy : 0;
+        for (i = bx0; i < bx1; i++) {
+            uint32_t c = src[(i - x) * ART_SIZE / side], o;
+            float px = i + 0.5f, qx = fabsf(px - cxf) - (hs - r), mx = qx > 0 ? qx : 0;
+            int cov = 256;
+            if (mx > 0 && my > 0) {
+                float d = sqrtf(mx * mx + my * my) - r;
+                cov = (int)((0.5f - d) * 256);
+                if (cov <= 0) continue;
+                if (cov > 256) cov = 256;
+            }
+            if (cov < 256) {
+                o = row[i];
+                c = 0xFF000000U |
+                    (uint32_t)((((o >> 16 & 255) * (256 - cov)) + ((c >> 16 & 255) * cov)) >> 8) << 16 |
+                    (uint32_t)((((o >> 8 & 255) * (256 - cov)) + ((c >> 8 & 255) * cov)) >> 8) << 8 |
+                    (uint32_t)((((o & 255) * (256 - cov)) + ((c & 255) * cov)) >> 8);
+            }
+            row[i] = c;
+        }
+    }
+}
+
+/* ---- the workout visualisers ------------------------------------------------- */
+
+static void wtext_c(int cx, int cy, const char *t, int bold, int px, rgb_t c)
+{
+    float dp = px / S;
+    struct RFont *f = font(bold, (int)(dp + 0.5f));
+    int w;
+    if (!f || !t) return;
+    w = rf_width(f, t);
+    rf_text(&R, f, cx - w / 2, cy - rf_height(f) / 2 + rf_ascent(f), t, W, c, 255);
+}
+
+static void wtext(int x, int y, const char *t, int bold, int px, rgb_t c, int maxw)
+{
+    struct RFont *f = font(bold, (int)(px / S + 0.5f));
+    if (!f || !t) return;
+    rf_text(&R, f, x, y + rf_ascent(f), t, maxw > 0 ? maxw : W, c, 255);
+}
+
+static void fmt_mmss(char *o, unsigned long ms)
+{
+    unsigned long sec = ms / 1000;
+    if (sec >= 3600) sprintf(o, "%lu:%02lu:%02lu", sec / 3600, sec / 60 % 60, sec % 60);
+    else sprintf(o, "%lu:%02lu", sec / 60, sec % 60);
+}
+
+static void draw_beat(int x, int y, int w, int h)
+{
+    rgb_t mint = RGB(0x5C, 0xF2, 0xC0), dim = RGB(0x9F, 0xD8, 0xC6), bg = RGB(0x07, 0x1A, 0x1E);
+    int small = h < DP(150), cx = x + w / 2, cy = y + (small ? h / 2 : h * 42 / 100);
+    int rad = (small ? (w < h ? w : h) * 42 / 100 : (w < h * 76 / 100 ? w : h * 76 / 100) * 40 / 100), i;
+    char t[48];
+    box(x, y, x + w, y + h, DP(12), bg, 255);
+    /* waves going out on each beat, the steady ring, the beat glow */
+    for (i = 0; i < 2; i++) {
+        float age = 1 - wk.pulse;                   /* 0 on the beat .. 1 */
+        float a = age + i * 0.5f, k;
+        if (a > 1) a -= 1;
+        k = 0.8f + a * 0.45f;
+        rg_ring(&R, TOFX(cx), TOFX(cy), TOFX((int)(rad * k)), TOFX(DP(2)), mint, (int)(200 * (1 - a)));
+    }
+    rg_ring(&R, TOFX(cx), TOFX(cy), TOFX(rad * 92 / 100), TOFX(DP(small ? 3 : 8)), mixc(bg, mint, 40), 255);
+    {   /* the ring fills with the share of the workout on the beat */
+        float share = wk.elapsed ? (float)wk.onbeat / wk.elapsed : 0;
+        int n = (int)(share * 72 + 0.5f), seg;
+        for (seg = 0; seg < n; seg++) {
+            float an = -1.5708f + seg * 6.2832f / 72;
+            disc(cx + (int)(cosf(an) * rad * 92 / 100), cy + (int)(sinf(an) * rad * 92 / 100), DP(small ? 1.5f : 4), mint, 255);
+        }
+    }
+    disc(cx, cy, (int)(rad * (0.70f + 0.10f * wk.pulse)), mixc(bg, mint, (int)(30 + 60 * wk.pulse)), 255);
+    if (wk.bpm > 0 && wk.conf > 0.15f) sprintf(t, "%d", (int)(wk.bpm + 0.5f)); else strcpy(t, "--");
+    wtext_c(cx, cy - (small ? 0 : rad / 8), t, 1, small ? rad * 7 / 10 : rad * 62 / 100, 0xFFFFFF);
+    if (small) return;
+    wtext_c(cx, cy + rad * 34 / 100, "BPM", 1, DP(13), mint);
+    {
+        int ty = y + h * 42 / 100 + rad + DP(14);
+        const char *msg = ps.state != PS_PLAYING ? "Press play to start" :
+                          wk.conf < 0.3f ? "Finding the beat..." : wk.bpm >= 120 ? "Step on every beat" : "Find your rhythm";
+        char a[16], b[16], line[80];
+        wtext_c(cx, ty, msg, 1, DP(20), 0xFFFFFF);
+        fmt_mmss(a, wk.elapsed);
+        fmt_mmss(b, wk.onbeat);
+        snprintf(line, sizeof(line), "%s workout  \xb7  %s on the beat  \xb7  %d songs", a, b, wk.songs);
+        if (ty + DP(30) < y + h - DP(6)) wtext_c(cx, ty + DP(26), line, 0, DP(13), dim);
+    }
+}
+
+static void draw_interval(int x, int y, int w, int h)
+{
+    static const rgb_t fire[3] = { RGB(0xC2, 0x18, 0x2B), RGB(0xFF, 0x7A, 0x45), RGB(0xFF, 0xD2, 0x4A) };
+    const int work = 40000, rest = 20000, rounds = 8;
+    unsigned long t = wk.elapsed - wk.int_start, per = work + rest;
+    int round = (int)(t / per), in_work, left, small = h < DP(150), i, bars = small ? 12 : 16;
+    int by0, by1, bx0 = x + DP(small ? 4 : 12), bx1 = x + w - DP(small ? 4 : 12), bw;
+    unsigned long into;
+    char tt[16];
+    if (round >= rounds) round = rounds - 1, t = (unsigned long)round * per + per - 1;
+    into = t - (unsigned long)round * per;
+    in_work = into < (unsigned long)work;
+    left = (int)(((in_work ? work : per) - into + 999) / 1000);
+    box(x, y, x + w, y + h, DP(12), RGB(0x16, 0x07, 0x08), 255);
+    if (!small) {   /* the rounds */
+        int sw = (w - DP(24) - DP(4) * (rounds - 1)) / rounds;
+        for (i = 0; i < rounds; i++) {
+            int sx = x + DP(12) + i * (sw + DP(4));
+            box(sx, y + DP(10), sx + sw, y + DP(15), DP(2), i < round ? fire[1] : i == round ? fire[2] : mixc(RGB(0x16, 0x07, 0x08), fire[1], 60), 255);
+        }
+    }
+    sprintf(tt, "0:%02d", left);
+    if (small) {
+        wtext_c(x + w / 2, y + h * 30 / 100, tt, 1, h * 26 / 100, 0xFFFFFF);
+        by0 = y + h * 52 / 100;
+    } else {
+        int ty = y + DP(28);
+        char r[24];
+        wtext_c(x + w / 2, ty + DP(8), in_work ? "WORK" : "REST", 1, DP(15), in_work ? fire[2] : RGB(0x7C, 0xD8, 0xFF));
+        wtext_c(x + w / 2, ty + DP(8) + h * 15 / 100, tt, 1, h * 24 / 100, 0xFFFFFF);
+        {
+            const char *msg = ps.state != PS_PLAYING ? "Press play to start the rounds" :
+                              !in_work ? "Breathe. The next round is coming" :
+                              left <= 10 ? "Last seconds: give it everything!" :
+                              wk.loud > 0.55f ? "Max effort!" : "Push!";
+            int mw = textw(msg, 1, 14) + DP(28), my = ty + DP(8) + h * 30 / 100;
+            box(x + w / 2 - mw / 2, my - DP(14), x + w / 2 + mw / 2, my + DP(14), DP(14), in_work ? RGB(0xFF, 0x3D, 0x2E) : RGB(0x1E, 0x4E, 0x7A), 255);
+            wtext_c(x + w / 2, my, msg, 1, DP(14), 0xFFFFFF);
+        }
+        snprintf(r, sizeof(r), "Round %d of %d", round + 1, rounds);
+        wtext(x + DP(12), y + h - DP(22), r, 1, DP(12), RGB(0xFF, 0xB8, 0x9A), 0);
+        by0 = y + h * 56 / 100;
+    }
+    by1 = y + h - DP(small ? 4 : 30);
+    bw = (bx1 - bx0) / bars;
+    for (i = 0; i < bars; i++) {
+        long lv = vis.level[i * VIZ_BANDS / bars] * (long)(by1 - by0) / (vis.nrows * 256L);
+        int top = by1 - (int)lv, k;
+        if (top < by0) top = by0;
+        for (k = by1; k > top; k -= DP(2)) {   /* red at the foot to yellow at the top */
+            int f = (by1 - k) * 2 * 256 / (by1 - by0 + 1);
+            rgb_t c = f < 256 ? mixc(fire[0], fire[1], f) : mixc(fire[1], fire[2], f - 256 > 255 ? 255 : f - 256);
+            box(bx0 + i * bw + DP(1), k - DP(2), bx0 + (i + 1) * bw - DP(2), k, 0, c, 255);
+        }
+    }
+    if (!small) {   /* the max effort line */
+        int ly = by1 - (by1 - by0) * 82 / 100;
+        for (i = bx0; i < bx1; i += DP(8)) box(i, ly, i + DP(4), ly + DP(2), 0, fire[2], 200);
+        wtext(bx1 - textw("MAX EFFORT", 1, 10), ly - DP(16), "MAX EFFORT", 1, DP(10), fire[2], 0);
+    }
+}
+
+static void draw_energy(int x, int y, int w, int h)
+{
+    static const rgb_t grad[4] = { RGB(0x4B, 0x3B, 0xFF), RGB(0xB0, 0x48, 0xFF), RGB(0xFF, 0x48, 0x98), RGB(0xFF, 0xB6, 0x48) };
+    rgb_t bg = RGB(0x0E, 0x0A, 0x24), dim = RGB(0xB9, 0xAE, 0xE0);
+    int e = ps.state == PS_PLAYING ? workout_energy() : 0, small = h < DP(150), i;
+    int mw = small ? w / 4 : DP(48), mx = x + DP(small ? 4 : 12), my0 = y + DP(small ? 4 : 12), my1 = y + h - DP(small ? 4 : (h > DP(240) ? 120 : 12));
+    char t[40];
+    box(x, y, x + w, y + h, DP(12), bg, 255);
+    /* the meter */
+    box(mx, my0, mx + mw, my1, mw / 2, mixc(bg, 0xFFFFFF, 18), 255);
+    {
+        int fill = (my1 - my0 - DP(8)) * e / 100, k, top = my1 - DP(4) - fill;
+        for (k = my1 - DP(4); k > top; k -= DP(2)) {
+            int f = (my1 - k) * 3 * 256 / (my1 - my0 + 1), seg = f / 256;
+            rgb_t c = seg >= 3 ? grad[3] : mixc(grad[seg], grad[seg + 1], f % 256);
+            box(mx + DP(4), k - DP(2), mx + mw - DP(4), k, 0, c, 255);
+        }
+    }
+    sprintf(t, "%d%%", e);
+    if (small) { wtext_c(x + w * 62 / 100, y + h / 2, t, 1, h * 30 / 100, 0xFFFFFF); return; }
+    {
+        int tx = mx + mw + DP(16), lvl = e / 25 + 1;
+        char l[48];
+        wtext(tx, my0, "ENERGY", 1, DP(12), dim, 0);
+        wtext(tx, my0 + DP(16), t, 1, DP(54), 0xFFFFFF, 0);
+        if (lvl > 4) lvl = 4;
+        snprintf(l, sizeof(l), "Level %d%s", lvl, lvl == 4 ? ": at the top!" : "");
+        wtext(tx, my0 + DP(84), l, 1, DP(18), 0xFFFFFF, x + w - tx - DP(8));
+        if (wk.streak > 0) { snprintf(l, sizeof(l), "%d-song streak", wk.streak); wtext(tx, my0 + DP(110), l, 1, DP(14), grad[3], 0); }
+        else wtext(tx, my0 + DP(110), ps.state == PS_PLAYING ? "Keep it climbing" : "Press play to start", 0, DP(14), dim, x + w - tx - DP(8));
+    }
+    if (h > DP(240)) {      /* the climb: energy every 5 s, and the best so far */
+        int cx0 = x + DP(12), cx1 = x + w - DP(12), cy0 = y + h - DP(100), cy1 = y + h - DP(26), n = wk.nhist;
+        char a[16];
+        box(cx0 - DP(4), cy0 - DP(8), cx1 + DP(4), cy1 + DP(20), DP(10), mixc(bg, 0xFFFFFF, 10), 255);
+        if (app.wbest > 0) {
+            int by = cy1 - (cy1 - cy0) * app.wbest / 100;
+            for (i = cx0; i < cx1; i += DP(8)) box(i, by, i + DP(4), by + DP(1), 0, grad[3], 180);
+        }
+        for (i = 1; i < n; i++) {
+            int xa = cx0 + (i - 1) * (cx1 - cx0) / (n > 24 ? n - 1 : 24), xb = cx0 + i * (cx1 - cx0) / (n > 24 ? n - 1 : 24);
+            int ya = cy1 - (cy1 - cy0) * wk.hist[i - 1] / 100, yb = cy1 - (cy1 - cy0) * wk.hist[i] / 100;
+            line(xa, ya, xb, yb, DP(3), mixc(grad[0], grad[2], i * 256 / n));
+        }
+        if (n) {
+            int xn = cx0 + (n - 1) * (cx1 - cx0) / (n > 24 ? n - 1 : 24), yn = cy1 - (cy1 - cy0) * wk.hist[n - 1] / 100;
+            disc(xn, yn, DP(5), 0xFFFFFF, 255);
+        }
+        fmt_mmss(a, wk.elapsed);
+        wtext(cx0, cy1 + DP(4), "This workout", 0, DP(11), dim, 0);
+        wtext(cx1 - textw(a, 0, 11), cy1 + DP(4), a, 0, DP(11), dim, 0);
+    }
+}
+
 static void draw_vis(int style, int x, int y, int w, int h)
 {
     const struct Theme *t = &themes[app.theme];
     int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
     R.cx0 = x; R.cy0 = y; R.cx1 = x + w; R.cy1 = y + h;
-    if (style == 0) {
-        int cols = 32, rows = 18, gap = w / 160 + 1, cw, ch, c, r;
+    if (style == W_BEAT) draw_beat(x, y, w, h);
+    else if (style == W_INTERVAL) draw_interval(x, y, w, h);
+    else if (style == W_ENERGY) draw_energy(x, y, w, h);
+    else if (style == 0) {
+        /* square cells: 32 columns across, as many rows as fit */
+        int cols = 32, rows, gap = w / 160 + 1, cw, ch, c, r;
         cw = (w - gap * (cols - 1)) / cols;
-        ch = (h - gap * (rows - 1)) / rows;
         if (cw < 2) cw = 2;
+        rows = (h + gap) / (cw + gap);
+        if (rows > 40) rows = 40;
+        if (rows < 4) rows = 4;
+        ch = (h - gap * (rows - 1)) / rows;
         if (ch < 2) ch = 2;
         for (c = 0; c < cols; c++) {
             long lv = vis.level[c] * rows / (vis.nrows * 256L), pk = vis.peak[c] * rows / (vis.nrows * 256L);
@@ -1797,6 +2240,24 @@ static void draw_volume(int x0, int x1, int cy)
 
 static void draw_skin_player(int y0, int y1);
 
+/* the cover's colour washing down from the top */
+static void art_backdrop(int to)
+{
+    int yy, step = DP(4) > 1 ? DP(4) : 1;
+    rgb_t top = mixc(C_BG, art_avg, 120);
+    for (yy = 0; yy < to; yy += step) box(0, yy, W, yy + step, 0, mixc(top, C_BG, yy * 256 / to), 255);
+}
+
+/* Cover / Visualiser, at the top right */
+static void art_toggle(int x1, int cy)
+{
+    const char *l = app.show_art ? "Visualiser" : "Cover";
+    int w = textw(l, 1, 13) + DP(28);
+    box(x1 - w, cy - DP(16), x1, cy + DP(16), DP(16), mixc(C_BG, 0xFFFFFF, 40), 255);
+    text_c(x1 - w, x1, cy, l, 1, 13, C_TEXT);
+    hit_add(x1 - w - DP(6), cy - DP(22), x1 + DP(6), cy + DP(22), H_ARTTOG, 0, 0);
+}
+
 static void draw_player(void)
 {
     int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad;
@@ -1804,20 +2265,28 @@ static void draw_player(void)
     int land = W > H;
     if (skin_mode) { draw_skin_player(inset_top, bottom); return; }
     if (!land) {
-        int vh;
+        int vh, cover = art_img && app.show_art;
+        if (cover) art_backdrop(H * 60 / 100);
         text(x0, y, "Ami", 1, 22, C_TEXT, 0);
         text(x0 + textw("Ami", 1, 22), y, "Wave", 1, 22, C_ACC, 0);
+        if (art_img) art_toggle(x1, y + DP(14));
         y += DP(40);
         /* what's under the visualiser needs about 300 dp: it gets the rest */
         vh = bottom - y - DP(330);
         if (vh > W) vh = W;
         if (vh < DP(150)) vh = DP(150);
-        box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
-        text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), x1 - x0 - DP(60));
-        draw_vis(app.mode, x0 + DP(8), y + DP(34), x1 - x0 - DP(8), vh - DP(44));
+        if (cover) {
+            int side = vh < x1 - x0 + DP(8) ? vh : x1 - x0 + DP(8);
+            box((x0 + x1) / 2 - side / 2 + DP(2), y + DP(8), (x0 + x1) / 2 + side / 2 + DP(2), y + side + DP(10), DP(22), 0, 90);
+            draw_art((x0 + x1) / 2 - side / 2, y, side, DP(20));
+        } else {
+            box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+            text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), x1 - x0 - DP(60));
+            draw_vis(app.mode, x0 + DP(8), y + DP(34), x1 - x0 - DP(8), vh - DP(44));
+        }
         hit_add(x0, y, x1, y + vh, H_VIS, 0, 1);
         y += vh + DP(6);
-        text_c(x0, x1, y + DP(8), "Swipe or tap the picture for another visualiser", 0, 12, C_DIM);
+        text_c(x0, x1, y + DP(8), cover ? "Tap the cover for the visualiser" : "Swipe or tap the picture for another visualiser", 0, 12, C_DIM);
         y += DP(26);
         draw_player_info(x0, x1, &y);
         draw_seek(x0, x1, &y);
@@ -1826,10 +2295,18 @@ static void draw_player(void)
         draw_volume(x0, x1, y + DP(16));
     } else {
         /* sideways: the visualiser on the left, the rest on the right */
-        int mid = W * 52 / 100, ry = inset_top + DP(16);
-        box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
-        text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), mid - x0);
-        draw_vis(app.mode, x0 + DP(10), inset_top + DP(44), mid - x0 - DP(30), bottom - inset_top - DP(66));
+        int mid = W * 52 / 100, ry = inset_top + DP(16), cover = art_img && app.show_art;
+        if (cover) {
+            int side = bottom - inset_top - DP(24);
+            if (side > mid - x0 - DP(10)) side = mid - x0 - DP(10);
+            art_backdrop(H);
+            draw_art(x0 + (mid - DP(10) - x0 - side) / 2, inset_top + DP(12), side, DP(20));
+        } else {
+            box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+            text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), mid - x0);
+            draw_vis(app.mode, x0 + DP(10), inset_top + DP(44), mid - x0 - DP(30), bottom - inset_top - DP(66));
+        }
+        if (art_img) art_toggle(x1, inset_top + DP(24));
         hit_add(x0, inset_top, mid, bottom, H_VIS, 0, 1);
         x0 = mid + DP(10);
         draw_player_info(x0, x1, &ry);
@@ -1875,7 +2352,13 @@ static void header(const char *title, int *y, int with_add)
 static void list_play(int k)
 {
     if (k < 0 || k >= list_count()) return;
-    if (mtab == 3 && !pod_view) { pod_open(row_loc(k), row_name(k)); return; }
+    if (mtab == 3 && !pod_view) {
+        if (!pod_listing_starred() && k < npod_shows) aw_strlcpy(pod_art, pod_shows[k].art, sizeof(pod_art));
+        else pod_art[0] = 0;
+        pod_open(row_loc(k), row_name(k));
+        return;
+    }
+    if (mtab == 3 && pod_view) art_hint(row_loc(k), pod_art);
     if (mtab == 0) play_index(k);
     else {
         const char *loc = row_loc(k), *nm = row_name(k);
@@ -2056,7 +2539,8 @@ static void draw_music(void)
         char tm[40], e[16], d[16];
         now_texts(&title, &artist);
         box(px0, my0, px1, my1, DP(16), C_SURF2, 255);
-        draw_vis(0, px0 + DP(10), my0 + DP(10), DP(44), DP(44));
+        if (art_img) draw_art(px0 + DP(10), my0 + DP(10), DP(44), DP(8));
+        else draw_vis(0, px0 + DP(10), my0 + DP(10), DP(44), DP(44));
         text(px0 + DP(64), my0 + DP(12), title, 1, 15, C_TEXT, px1 - px0 - DP(130));
         fmt_time(e, ps.elapsed_ms);
         if (ps.duration_ms && !ps.stream) { fmt_time(d, ps.duration_ms); snprintf(tm, sizeof(tm), "%s / %s", e, d); }
@@ -2172,13 +2656,14 @@ static void draw_settings(void)
     }
 
     /* switches */
-    box(x0, y, x1, y + 5 * DP(50) + DP(8), DP(16), C_SURF, 255);
+    box(x0, y, x1, y + 6 * DP(50) + DP(8), DP(16), C_SURF, 255);
     toggle_row(x0 + in, x1 - in, y + DP(4), "Brushed metal buttons", app.metal, 4, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(54), "Shuffle", app.shuffle, 0, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(104), "Repeat the playlist", app.repeat, 1, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(154), "Move long titles", app.title_move, 2, 0);
-    toggle_row(x0 + in, x1 - in, y + DP(204), "Keep the screen on", app.keep_on, 3, 1);
-    y += 5 * DP(50) + DP(20);
+    toggle_row(x0 + in, x1 - in, y + DP(54), "Look up cover art online", app.art_online, 5, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(104), "Shuffle", app.shuffle, 0, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(154), "Repeat the playlist", app.repeat, 1, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(204), "Move long titles", app.title_move, 2, 0);
+    toggle_row(x0 + in, x1 - in, y + DP(254), "Keep the screen on", app.keep_on, 3, 1);
+    y += 6 * DP(50) + DP(20);
 
     /* more */
     box(x0, y, x1, y + 3 * DP(50) + DP(8), DP(16), C_SURF, 255);
@@ -2277,6 +2762,7 @@ static void set_style(int s)
 {
     char t[96];
     app.mode = (s % NSTYLES + NSTYLES) % NSTYLES;
+    if (app.mode == W_INTERVAL) wk.int_start = wk.elapsed;     /* the rounds start now */
     snprintf(t, sizeof(t), "%s", style_name(app.mode));
     set_note(t);
 }
@@ -2297,7 +2783,11 @@ static void tap(const struct Hit *h, int x, int y)
     case H_SHUF: app.shuffle = !app.shuffle; set_note(app.shuffle ? "Shuffle on" : "Shuffle off"); break;
     case H_REP: app.repeat = !app.repeat; set_note(app.repeat ? "Repeat on" : "Repeat off"); break;
     case H_FAV: toggle_fav(); break;
-    case H_VIS: set_style(app.mode + 1); break;
+    case H_VIS:
+        if (art_img && app.show_art) app.show_art = 0;
+        else set_style(app.mode + 1);
+        break;
+    case H_ARTTOG: app.show_art = !app.show_art; break;
     case H_SEG:
         if (mtab == 3 && h->arg == 3 && pod_view) pod_view = 0;     /* tapped again: back to the shows */
         mtab = h->arg;
@@ -2338,7 +2828,8 @@ static void tap(const struct Hit *h, int x, int y)
         else if (h->arg == 1) app.repeat = !app.repeat;
         else if (h->arg == 2) app.title_move = !app.title_move;
         else if (h->arg == 3) { app.keep_on = !app.keep_on; if (app.keep_on) SDL_DisableScreenSaver(); else SDL_EnableScreenSaver(); }
-        else app.metal = !app.metal;
+        else if (h->arg == 4) app.metal = !app.metal;
+        else { app.art_online = !app.art_online; art_asked[0] = 0; }
         break;
     case H_SKINROW: sheet_open(SH_SKIN, 0); break;
     case H_URLROW: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
@@ -2417,7 +2908,11 @@ static void pointer_up(int x, int y)
     if (down_hit.id == H_SEEK && seeking) { seeking = 0; seek_show = 25; player_seek(seek_pm); return; }
     if (down_hit.id == H_VOL || down_hit.id == H_EQBAND) return;
     if (dragging == 1) { if (SDL_GetTicks() - last_move_t < 80) fling = vel; return; }
-    if (dragging == 2) { set_style(app.mode + (x < down_x ? 1 : -1)); return; }
+    if (dragging == 2) {
+        if (art_img && app.show_art) app.show_art = 0;
+        else set_style(app.mode + (x < down_x ? 1 : -1));
+        return;
+    }
     if (dragging == 3 && down_hit.id != H_SKIN) return;
     {
         const struct Hit *h = hit_at(x, y);
@@ -2613,6 +3108,7 @@ int main(int argc, char **argv)
                 update_vis();
                 radio_poll();
                 pod_poll();
+                art_poll();
                 scroll_fling();
                 render_frame();
             }
