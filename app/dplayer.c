@@ -299,6 +299,14 @@ static int aac_dl_thread(void *ud)
     return 0;
 }
 
+/* waits ms (less if a command comes); 1 if one came */
+static int wait_or_cmd(unsigned long ms)
+{
+    unsigned long t = 0;
+    while (t < ms) { if (pending()) return 1; SDL_Delay(50); t += 50; }
+    return pending();
+}
+
 static int play_aac(const char *url)
 {
     short *pcm = malloc(2048 * 2 * sizeof(short));
@@ -306,6 +314,7 @@ static int play_aac(const char *url)
     const char *loc = url;
     struct AacDl dl;
     int started = 0, ramp = 0, result = 0, remote = !aw_strnicmp(url, "http", 4);
+    unsigned long last_at = 0;
     long n, i;
     if (!pcm) { set_state(PS_ERROR, "Out of memory"); return -1; }
     if (remote && !aac_streams()) {
@@ -327,11 +336,18 @@ static int play_aac(const char *url)
         if (dl.result) { free(pcm); set_state(PS_ERROR, "The episode didn't download"); return -1; }
         loc = dl.path;
     }
-    if (!aac_open(loc, &rate, &dur)) {
-        free(pcm);
-        if (pending()) return 0;
-        set_state(PS_ERROR, "Can't play this file");
-        return -1;
+    {
+        int tries, ok = 0;
+        for (tries = 0; tries < (remote && loc == url ? 5 : 1) && !pending(); tries++) {
+            if (tries) { set_state(PS_CONNECTING, "Connecting again..."); if (wait_or_cmd(1000u << tries)) break; }
+            if (aac_open(loc, &rate, &dur)) { ok = 1; break; }
+        }
+        if (!ok) {
+            free(pcm);
+            if (pending()) return 0;
+            set_state(PS_ERROR, remote ? "Can't reach the episode" : "Can't play this file");
+            return -1;
+        }
     }
     SDL_LockMutex(lk);
     aw_strlcpy(st.loc, url, sizeof(st.loc));
@@ -359,6 +375,34 @@ static int play_aac(const char *url)
             ramp = 0;
         }
         n = aac_read(pcm, 1152, &rate);
+        if (remote && loc == url && started && (n < 0 || (n == 0 && dur > 0 && st.elapsed_ms + 15000 < dur)) &&
+            st.elapsed_ms > last_at + 2000) {       /* (not again with nothing played since) */
+            /* the connection broke (or ended early): open it again where it
+               was, quietly, for as long as it takes (a few minutes) */
+            unsigned long at = st.elapsed_ms, wait = 1000;
+            last_at = at;
+            int tries, ok = 0;
+            aac_close();
+            for (tries = 0; tries < 40 && !pending(); tries++) {
+                set_state(PS_BUFFERING, "Reconnecting...");
+                if (wait_or_cmd(tries ? wait : 300)) break;
+                if (wait < 8000) wait *= 2;
+                if (aac_open(loc, &rate, &dur)) { ok = 1; break; }
+            }
+            if (pending()) { result = 0; break; }
+            if (!ok) { set_state(PS_ERROR, "The connection was lost"); result = -1; break; }
+            if (at > 1500) aac_seek(at - 1500);     /* a moment back: nothing missed */
+            base_ms = at > 1500 ? at - 1500 : 0;
+            if (dev) aq_clear();
+            frames_base = vis_written;
+            ramp = 0;
+            SDL_LockMutex(lk);
+            st.state = PS_PLAYING;
+            st.message[0] = 0;
+            st.seq++;
+            SDL_UnlockMutex(lk);
+            continue;
+        }
         if (n < 0) { set_state(PS_ERROR, started ? "The sound broke off" : "Can't play this file"); result = -1; break; }
         if (n == 0) {           /* the end: let the queue play out */
             while (queued_frames() > 0 && !pending()) SDL_Delay(20);
@@ -415,6 +459,7 @@ static int play_one(const char *url)
     int eof = 0, result = 0, started = 0, r;
     int ramp = 0;                   /* a fade in over the first 10 ms (start, seek): no click */
     int lock = 0, odd = 0;          /* frames in a row that agree; ones that don't, since */
+    int reconn = 0;                 /* showing "Reconnecting..." */
     unsigned lk_rate = 0, lk_layer = 0, lk_mode = 0;
     long remain = 0;
 
@@ -490,7 +535,19 @@ static int play_one(const char *url)
                 remain = (long)(ms.bufend - ms.next_frame);
                 memmove(in, ms.next_frame, (size_t)remain);
             } else remain = 0;
+            if (started && src.is_net && dsrc_retrying(&src) && dsrc_buffered(&src) == 0 && !reconn) {
+                reconn = 1;         /* the read-ahead ran out while it connects again */
+                set_state(PS_BUFFERING, "Reconnecting...");
+            }
             got = dsrc_read(&src, in + remain, INBUF - remain, &abort_flag);
+            if (reconn && got > 0) {
+                reconn = 0;
+                SDL_LockMutex(lk);
+                st.state = PS_PLAYING;
+                st.message[0] = 0;
+                st.seq++;
+                SDL_UnlockMutex(lk);
+            }
             while (!started && remain == 0 && got > 0 && got < 16) {     /* enough to tell what it is */
                 long more = dsrc_read(&src, in + got, INBUF - got, &abort_flag);
                 if (more <= 0) break;

@@ -62,6 +62,10 @@ struct DSource {
     int   info_changed;
     unsigned long bitrate;      /* icy-br, kbit/s; 0 unknown */
     char  error[256];
+    /* keeping it going: the body bytes so far, all of them (0 unknown: a
+       live stream), and a reconnect under way */
+    long  got, total;
+    volatile int retrying;
 };
 
 int  dsrc_open(struct DSource *s, const char *location, volatile int *abort_flag);
@@ -69,6 +73,7 @@ int  dsrc_open(struct DSource *s, const char *location, volatile int *abort_flag
 long dsrc_read(struct DSource *s, unsigned char *buf, long len, volatile int *abort_flag);
 int  dsrc_seek(struct DSource *s, long p100k);
 long dsrc_buffered(struct DSource *s);
+int  dsrc_retrying(struct DSource *s);
 void dsrc_close(struct DSource *s);
 /* a whole http(s) body into memory (radio directory); malloc'ed, or NULL */
 void  aw_net_init(void);

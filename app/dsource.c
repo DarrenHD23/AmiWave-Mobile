@@ -37,7 +37,7 @@ static void set_ca(CURL *h)
 #endif
 }
 
-#define RING_SIZE (256 * 1024)
+#define RING_SIZE (4 * 1024 * 1024)      /* minutes of an MP3 read ahead: a dropout is bridged */
 
 /* ---- ID3 tags ----------------------------------------------------------- */
 
@@ -323,6 +323,9 @@ struct NetCtx {
     int got_body;               /* the first body bytes were checked */
     char icy[2048];             /* an "ICY 200 OK" head (HTTP/0.9 to curl) */
     long icylen;
+    long clen, crange_total;    /* this answer's length; "Content-Range: .../total" */
+    long resume, skip;          /* asked from byte resume; answered from the start: skip that */
+    long fresh;                 /* body bytes this time */
 };
 
 static size_t on_header(char *buf, size_t sz, size_t n, void *ud)
@@ -339,6 +342,8 @@ static size_t on_header(char *buf, size_t sz, size_t n, void *ud)
         /* a new response (after a redirect): start over */
         const char *sp = strchr(line, ' ');
         c->status = sp ? atol(sp + 1) : 0;
+        c->clen = c->crange_total = 0;
+        c->skip = c->resume && c->status == 200 ? c->resume : 0;   /* the Range ignored */
         SDL_LockMutex(s->lock);
         s->metaint = 0;
         SDL_UnlockMutex(s->lock);
@@ -356,6 +361,11 @@ static size_t on_header(char *buf, size_t sz, size_t n, void *ud)
         else aw_strlcpy(s->station, v, sizeof(s->station));
         s->info_changed = 1;
     } else if (!aw_strnicmp(line, "icy-br", 7)) s->bitrate = (unsigned long)atol(v);
+    else if (!aw_strnicmp(line, "content-length", 15)) c->clen = atol(v);
+    else if (!aw_strnicmp(line, "content-range", 14)) {
+        const char *sl = strchr(v, '/');
+        if (sl && sl[1] != '*') c->crange_total = atol(sl + 1);
+    }
     else if (!aw_strnicmp(line, "content-type", 13)) {
         if (aw_stristr(v, "scpls") || aw_stristr(v, "mpegurl") || aw_stristr(v, "x-mpegurl") || aw_stristr(v, "text/"))
             c->playlist = 1;
@@ -409,6 +419,13 @@ static size_t on_data(char *buf, size_t sz, size_t n, void *ud)
         }
         return len;
     }
+    if (c->skip > 0) {          /* resumed, but it came from the start: past what's had */
+        long k = (long)(len - done);
+        if (k > c->skip) k = c->skip;
+        c->skip -= k;
+        done += (size_t)k;
+    }
+    c->fresh += (long)(len - done);
     while (done < len) {
         long room = 0, k;
         SDL_LockMutex(s->lock);
@@ -419,6 +436,8 @@ static size_t on_data(char *buf, size_t sz, size_t n, void *ud)
         if (k > room) k = room;
         /* metadata never goes to the ring, so feeding k raw bytes needs at most k */
         feed_raw(s, (const unsigned char *)buf + done, k);
+        s->got += k;
+        s->retrying = 0;
         done += (size_t)k;
         SDL_CondBroadcast(s->cond);
         SDL_UnlockMutex(s->lock);
@@ -506,6 +525,48 @@ static int net_thread(void *ud)
         if (!h) break;
         r = curl_easy_perform(h);
         curl_easy_cleanup(h);
+        if (!c.playlist && !s->stop) {
+            /* the answer ended: all of it, or broken off? Broken: connect
+               again, quietly, for a few minutes. A file goes on where it
+               stopped (a Range); a live stream just goes on */
+            int fails = 0;
+            long wait = 500;
+            if (!s->total) s->total = c.crange_total ? c.crange_total : c.clen > 0 && c.status == 200 ? c.clen : 0;
+            while (!s->stop) {
+                int broke = r != CURLE_OK || c.status >= 500 || c.status == 0 ||
+                            (s->total > 0 && s->got < s->total) ||
+                            s->metaint > 0;     /* a radio station hung up: it goes on */
+                int live = s->total == 0 || s->metaint > 0;
+                char rg[48];
+                if (!broke || (c.status >= 400 && c.status < 500)) break;
+                if (s->got == 0 && fails >= 3) break;           /* never got going: an error */
+                if (c.fresh > 0) { fails = 0; wait = 500; }     /* it played some: count again */
+                if (++fails > 30) break;                        /* minutes without a byte */
+                s->retrying = 1;
+                {
+                    long t;
+                    for (t = 0; t < wait && !s->stop; t += 50) SDL_Delay(50);
+                }
+                if (wait < 8000) wait *= 2;
+                if (s->stop) break;
+                free(c.body);
+                memset(&c, 0, sizeof(c));
+                c.s = s;
+                h = new_easy(url, &c);
+                if (!h) break;
+                if (!live && s->got > 0) {
+                    snprintf(rg, sizeof(rg), "%ld-", s->got);
+                    curl_easy_setopt(h, CURLOPT_RANGE, rg);
+                    c.resume = s->got;
+                }
+                SDL_LockMutex(s->lock);
+                if (live) { s->metaint = 0; s->metastate = 0; }
+                SDL_UnlockMutex(s->lock);
+                r = curl_easy_perform(h);
+                curl_easy_cleanup(h);
+            }
+            s->retrying = 0;
+        }
         if (c.playlist && c.body) {
             char next[1024];
             int ok = playlist_first_url(c.body, next, sizeof(next));
@@ -613,6 +674,8 @@ int dsrc_seek(struct DSource *s, long p100k)
     return SDL_RWseek(s->f, off, RW_SEEK_SET) < 0 ? -1 : 0;
 }
 
+int dsrc_retrying(struct DSource *s) { return s->is_net && s->retrying; }
+
 long dsrc_buffered(struct DSource *s)
 {
     long n;
@@ -686,57 +749,99 @@ char *aw_http_get(const char *url, long *len)
 
 /* ---- a whole file to disk (podcast downloads) -------------------------------- */
 
-struct Dl { SDL_RWops *f; volatile int *progress; volatile int *stop; };
+struct Dl { SDL_RWops *f; volatile int *progress; volatile int *stop; long base, have, status, skip; };
 
 static size_t dl_put(char *buf, size_t sz, size_t n, void *ud)
 {
     struct Dl *d = ud;
+    size_t len = sz * n, off = 0;
     if (d->stop && *d->stop) return 0;
-    return SDL_RWwrite(d->f, buf, sz, n) == n ? sz * n : 0;
+    if (d->status >= 300) return len;           /* an error page: not the episode */
+    if (d->skip > 0) {          /* a resume answered from the start: past what's had */
+        off = (size_t)(d->skip < (long)len ? d->skip : (long)len);
+        d->skip -= (long)off;
+    }
+    if (off < len && SDL_RWwrite(d->f, buf + off, 1, len - off) != len - off) return 0;
+    d->have += (long)(len - off);
+    return len;
+}
+
+static size_t dl_head(char *buf, size_t sz, size_t n, void *ud)
+{
+    struct Dl *d = ud;
+    if (sz * n > 5 && !aw_strnicmp(buf, "HTTP/", 5)) {
+        const char *sp = memchr(buf, ' ', sz * n);
+        d->status = sp ? atol(sp + 1) : 0;
+        d->skip = d->base && d->status == 200 ? d->base : 0;
+    }
+    return sz * n;
 }
 
 static int dl_progress(void *ud, curl_off_t total, curl_off_t now, curl_off_t ut, curl_off_t un)
 {
     struct Dl *d = ud;
-    (void)ut; (void)un;
-    if (d->progress && total > 0) *d->progress = (int)(now * 100 / total);
+    (void)ut; (void)un; (void)now;
+    if (d->progress && total > 0) {
+        long all = d->status == 206 ? (long)total + d->base : (long)total;
+        if (all > 0) *d->progress = (int)((long long)d->have * 100 / all);
+    }
     return d->stop && *d->stop ? 1 : 0;
 }
 
-/* url to path (through path.part); progress 0..100; 0 when it's all there */
+/* url to path (through path.part); progress 0..100; 0 when it's all there.
+   A broken connection goes on where it stopped (some minutes of tries) */
 int aw_http_download(const char *url, const char *path, volatile int *progress, volatile int *stop)
 {
-    char part[1300];
+    char part[1300], rg[48];
     struct Dl d;
     CURL *h;
-    CURLcode r;
-    long code = 0;
+    CURLcode r = CURLE_OK;
+    long wait = 1000;
+    int tries;
     if (!curl_ready) { curl_global_init(CURL_GLOBAL_DEFAULT); curl_ready = 1; }
     snprintf(part, sizeof(part), "%s.part", path);
+    memset(&d, 0, sizeof(d));
     d.f = SDL_RWFromFile(part, "wb");
     d.progress = progress;
     d.stop = stop;
     if (!d.f) return -1;
-    h = curl_easy_init();
-    if (!h) { SDL_RWclose(d.f); remove(part); return -1; }
-    curl_easy_setopt(h, CURLOPT_URL, url);
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "AmiWave/" AW_VERSION);
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, dl_put);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, &d);
-    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, dl_progress);
-    curl_easy_setopt(h, CURLOPT_XFERINFODATA, &d);
-    set_ca(h);
-    r = curl_easy_perform(h);
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    curl_easy_cleanup(h);
+    for (tries = 0; tries < 25; tries++) {
+        long before = d.have;
+        h = curl_easy_init();
+        if (!h) break;
+        d.base = d.have;
+        d.status = 0;
+        curl_easy_setopt(h, CURLOPT_URL, url);
+        curl_easy_setopt(h, CURLOPT_USERAGENT, "AmiWave/" AW_VERSION);
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
+        curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
+        curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 30L);
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, dl_put);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, &d);
+        curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, dl_head);
+        curl_easy_setopt(h, CURLOPT_HEADERDATA, &d);
+        curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, dl_progress);
+        curl_easy_setopt(h, CURLOPT_XFERINFODATA, &d);
+        if (d.have) { snprintf(rg, sizeof(rg), "%ld-", d.have); curl_easy_setopt(h, CURLOPT_RANGE, rg); }
+        set_ca(h);
+        r = curl_easy_perform(h);
+        curl_easy_cleanup(h);
+        if (stop && *stop) break;
+        if (r == CURLE_OK && d.status < 300) break;             /* all of it */
+        if (r == CURLE_OK && d.status == 416 && d.have) { r = CURLE_OK; d.status = 200; break; }  /* had it all */
+        if (d.status >= 400 && d.status < 500) break;           /* not there, not allowed */
+        if (d.have > before) wait = 1000;                       /* it got further: count again */
+        {
+            long t;
+            for (t = 0; t < wait && !(stop && *stop); t += 50) SDL_Delay(50);
+        }
+        if (wait < 8000) wait *= 2;
+    }
     SDL_RWclose(d.f);
-    if (r != CURLE_OK || code >= 400) { remove(part); return -1; }
+    if (r != CURLE_OK || d.status >= 300 || (stop && *stop) || !d.have) { remove(part); return -1; }
     remove(path);
     if (rename(part, path)) { remove(part); return -1; }
     return 0;
