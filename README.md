@@ -23,14 +23,20 @@ The tab bar at the bottom has five screens:
   seek bar, big shuffle / previous / play / next / repeat buttons (and back
   and forward 15 s for what can seek), the volume and a star for the
   favourites. Sideways, the picture sits on the left and the controls on
-  the right.
-- **Music**: Podcasts, Radio and Favourites, each with a search box. Tap a
-  row to play it, the star at its left for the favourites, ⋯ for more.
+  the right. While an episode of a show plays (upright), the cover and the
+  controls move up and the show's episodes fill the bottom half: scroll
+  them and tap one to play it.
+- **Music**: Device (all the music on this phone), Podcasts, Radio and
+  Favourites, each with a search box. Tap a row to play it, the star at its
+  left for the favourites, ⋯ for more. *Select* (Device, Radio, a show's
+  episodes) puts tick boxes on the rows: tick some, then *Add* puts them in
+  the playlist playing now, a saved playlist, or a new one.
 - **Radio**: Music's Radio tab: search the radio-browser.info directory of
   40,000 stations.
 - **Playlist**: what's playing, in order, with its own search. *Save* keeps
   it under a name, *Load* brings back a saved one (or deletes one), *New*
-  starts an empty one, *Add* puts in music or a stream address.
+  starts an empty one, *Add* puts in music (tick the songs you want, or all
+  of it) or a stream address.
 - **Settings**: colours, the equaliser and its presets, switches, the
   **Visualisers** (every style as a live preview; tap one to use it), the
   Winamp skin, a stream address, About.

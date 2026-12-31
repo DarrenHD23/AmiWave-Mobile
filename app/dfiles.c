@@ -178,6 +178,23 @@ int aw_choose_files(void (*add)(const char *utf8_path))
         NULL
     };
     int i, n = 0;
+    if (getenv("AW_LIBDIR")) {          /* (the preview: a folder stands for the phone's music) */
+        char c[1200];
+        snprintf(c, sizeof(c), "ls -1 \"%s\"/*.mp3 2>/dev/null", getenv("AW_LIBDIR"));
+        {
+            FILE *f = popen(c, "r");
+            char line[4096];
+            if (f) {
+                while (fgets(line, sizeof(line), f)) {
+                    long l = (long)strlen(line);
+                    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+                    if (l) { add(line); n++; }
+                }
+                pclose(f);
+            }
+        }
+        return n;
+    }
     for (i = 0; cmds[i] && !n; i++) {
         FILE *f = popen(cmds[i], "r");
         char line[4096];
