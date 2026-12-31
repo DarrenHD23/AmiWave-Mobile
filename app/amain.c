@@ -1457,6 +1457,28 @@ static void playlist_save_as(const char *name)
     set_note("Playlist saved");
 }
 
+/* ---- the playlist rearranged by dragging a row's grip ---- */
+static int mv_on, mv_from, mv_off, mv_fy, mv_t, mv_ly0, mv_rowh;
+
+static void pl_move(int from, int to)
+{
+    struct PlItem t;
+    if (from == to || from < 0 || to < 0 || from >= pl.n || to >= pl.n) return;
+    t = pl.it[from];
+    if (from < to) memmove(&pl.it[from], &pl.it[from + 1], sizeof(t) * (size_t)(to - from));
+    else memmove(&pl.it[to + 1], &pl.it[to], sizeof(t) * (size_t)(from - to));
+    pl.it[to] = t;
+    if (app.cur == from) app.cur = to;                  /* the one playing keeps playing */
+    else if (from < app.cur && to >= app.cur) app.cur--;
+    else if (from > app.cur && to <= app.cur) app.cur++;
+    list_save(&pl, "playlist.m3u");
+    if (app.plname[0]) {        /* the saved playlist of that name too */
+        char rel[300];
+        playlist_file(rel, sizeof(rel), app.plname);
+        list_save(&pl, rel);
+    }
+}
+
 static void playlist_load(const char *name)
 {
     char rel[300], playing[1024] = "";
@@ -2367,7 +2389,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3656,18 +3678,46 @@ static void draw_music(void)
         int tick = mtab == 5 || mtab == 1 || mtab == 2 || (pods_mode && pod_view);    /* a tick box first */
         int eps = pods_mode && pod_view;     /* episodes: the title over two lines, wide */
         int sh = tick && !eps ? DP(40) : 0;      /* the square and star after it */
-        int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22)) - (eps ? DP(40) : 0);
+        int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22)) - (eps || mtab == 0 ? DP(40) : 0);
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
+        int grip = mtab == 0 && !filter[0] && !picking && pl.n > 1, mv = grip && mv_on, kk;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
-        for (k = 0; k < n; k++) {
+        if (mv) {   /* dragging a row: where it would go; the list scrolls at the edges */
+            if (mv_fy < ly0 + DP(50) && scroll[idx] > 0) scroll[idx] -= DP(9);
+            if (mv_fy > ly1 - DP(50) && scroll[idx] < scroll_max[idx]) scroll[idx] += DP(9);
+            if (scroll[idx] < 0) scroll[idx] = 0;
+            if (scroll[idx] > scroll_max[idx]) scroll[idx] = scroll_max[idx];
+            sc = scroll[idx];
+            mv_t = (mv_fy - mv_off + rowh / 2 - ly0 + sc) / rowh;
+            if (mv_t < 0) mv_t = 0;
+            if (mv_t > pl.n - 1) mv_t = pl.n - 1;
+        }
+        mv_ly0 = ly0; mv_rowh = rowh;
+        for (kk = 0; kk < n; kk++) {
             int ry, cur, hy0, hy1;
             char sub[200], mark[8];
             const char *nm;
+            /* while dragging, the dragged row is drawn last (on top) */
+            k = !mv ? kk : kk < mv_from ? kk : kk < n - 1 ? kk + 1 : mv_from;
             if (!filter_ok(k)) continue;
             ry = ly0 + row * rowh - sc;
             row++;
+            if (mv) {
+                int vi = k;
+                if (k == mv_from) ry = mv_fy - mv_off;
+                else {
+                    if (mv_from < mv_t && k > mv_from && k <= mv_t) vi = k - 1;
+                    else if (mv_t < mv_from && k >= mv_t && k < mv_from) vi = k + 1;
+                    ry = ly0 + vi * rowh - sc;
+                }
+            }
             if (ry + rowh < ly0 || ry > ly1) continue;
+            if (mv && k == mv_from) {   /* lifted */
+                box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 55), 255);
+                box(0, ry, W, ry + 1, 0, C_ACC, 255);
+                box(0, ry + rowh - 1, W, ry + rowh, 0, C_ACC, 255);
+            }
             hy0 = ry > ly0 ? ry : ly0;
             hy1 = ry + rowh < ly1 ? ry + rowh : ly1;
             cur = app.cur >= 0 && app.cur < pl.n && !strcmp(row_loc(k), pl.it[app.cur].loc);
@@ -3764,6 +3814,11 @@ static void draw_music(void)
                 hit_add(pad - DP(8), hy0, pad + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             }
             if (eps && !picking) hit_add(W - pad - DP(76), hy0, W - pad - DP(32), hy1, H_DLEP, k, 0);   /* over the row's tap */
+            if (grip) {     /* the grip: hold and drag to move the row */
+                int gx = W - pad - DP(52), gy = ry + rowh / 2, gl;
+                for (gl = -1; gl <= 1; gl++) box(gx - DP(9), gy + gl * DP(6) - DP(1), gx + DP(9), gy + gl * DP(6) + DP(1), DP(1), mv && k == mv_from ? C_ACC : C_DIM, 255);
+                hit_add(gx - DP(22), hy0, gx + DP(18), hy1, H_GRIP, k, 1);
+            }
         }
         total = row * rowh;
         if (!row) {
@@ -4215,6 +4270,11 @@ static void pointer_down(int x, int y)
     vel = 0;
     last_move_y = y; last_move_t = down_t;
     if (!h) return;
+    if (h->id == H_GRIP) {      /* pick the row up */
+        mv_on = 1; mv_from = mv_t = h->arg; mv_fy = y;
+        mv_off = y - (mv_ly0 + h->arg * mv_rowh - scroll[MS(0)]);
+        return;
+    }
     if (h->id == H_SEEK && seek_pos() >= 0 && ps.seekable) { seeking = 1; seek_pm = pm_in(x, h->x0 + DP(12), h->x1 - DP(12)); }
     else if (h->id == H_VOL) set_volume(pm_in(x, h->x0 + DP(12), h->x1 - DP(12)) * 64 / 1000);
     else if (h->id == H_EQBAND) eq_band_at(h->arg, y, h);
@@ -4238,6 +4298,7 @@ static void pointer_move(int x, int y)
 {
     unsigned long now = SDL_GetTicks();
     if (!down_valid) return;
+    if (mv_on) { mv_fy = y; return; }
     if (down_hit.id == H_SEEK && seeking) { seek_pm = pm_in(x, down_hit.x0 + DP(12), down_hit.x1 - DP(12)); return; }
     if (down_hit.id == H_VOL) { set_volume(pm_in(x, down_hit.x0 + DP(12), down_hit.x1 - DP(12)) * 64 / 1000); return; }
     if (down_hit.id == H_EQBAND) { eq_band_at(down_hit.arg, y, &down_hit); return; }
@@ -4262,6 +4323,11 @@ static void pointer_up(int x, int y)
 {
     if (!down_valid) return;
     down_valid = 0;
+    if (mv_on) {        /* put it down */
+        mv_on = 0;
+        if (mv_t != mv_from && mtab == 0 && screen == SCR_MUSIC) pl_move(mv_from, mv_t);
+        return;
+    }
     if (down_hit.id == H_SEEK && seeking) { seeking = 0; seek_show = 25; player_seek(seek_pm); return; }
     if (down_hit.id == H_VOL || down_hit.id == H_EQBAND) return;
     if (dragging == 1) { if (SDL_GetTicks() - last_move_t < 80) fling = vel; return; }

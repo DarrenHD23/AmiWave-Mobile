@@ -37,7 +37,7 @@ The tab bar at the bottom has five screens:
   40,000 stations.
 - **Playlist**: what's playing, in order, with its own search. *Currently loaded:* under Save / Load / New names the playlist in memory. *Save* keeps
   it under a name, *Load* brings back a saved one (or deletes one), *New*
-  starts an empty one, *Add* puts in music (tick the songs you want, or all
+  starts an empty one; drag a row by its grip (≡) to move it. *Add* puts in music (tick the songs you want, or all
   of it) or a stream address.
 - **Settings**: colours, the equaliser and its presets, switches, the
   **Visualisers** (every style as a live preview; tap one to use it), the
