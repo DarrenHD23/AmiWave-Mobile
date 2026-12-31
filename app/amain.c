@@ -3307,36 +3307,77 @@ static void draw_vis(int style, int x, int y, int w, int h)
 
 /* ---- the tab bar -------------------------------------------------------------- */
 
-static int tabbar_h(void) { return DP(62) + inset_bot; }
+static int tabbar_h(void) { return DP(66) + inset_bot; }
 
+/* a rounded box shaded corner to corner from c1 (top left) to c2 */
+static void grad_box(int x0, int y0, int x1, int y1, int rad, rgb_t c1, rgb_t c2, int alpha)
+{
+    int x, y, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1, w = x1 - x0, h = y1 - y0;
+    float r = (float)rad;
+    if (w < 2 || h < 2) return;
+    if (R.cx1) { if (bx0 < R.cx0) bx0 = R.cx0; if (by0 < R.cy0) by0 = R.cy0; if (bx1 > R.cx1) bx1 = R.cx1; if (by1 > R.cy1) by1 = R.cy1; }
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > R.w) bx1 = R.w;
+    if (by1 > R.h) by1 = R.h;
+    for (y = by0; y < by1; y++) {
+        uint32_t *row = R.px + (long)y * R.w;
+        float py = y + 0.5f;
+        for (x = bx0; x < bx1; x++) {
+            float px = x + 0.5f;
+            float qx = fabsf(px - (x0 + x1) * 0.5f) - (w * 0.5f - r), qy = fabsf(py - (y0 + y1) * 0.5f) - (h * 0.5f - r);
+            float mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0, mq = qx > qy ? qx : qy;
+            float d = sqrtf(mx * mx + my * my) + (mq < 0 ? mq : 0) - r;
+            int cov = (int)((0.5f - d) * 256), k;
+            rgb_t c;
+            uint32_t o;
+            if (cov <= 0) continue;
+            if (cov > 256) cov = 256;
+            cov = cov * alpha / 255;
+            k = (int)(((x - x0) + (y - y0)) * 256 / (w + h));
+            c = mixc(c1, c2, k < 0 ? 0 : k > 256 ? 256 : k);
+            o = row[x];
+            row[x] = 0xFF000000U | mixc(o & 0xFFFFFF, c, cov);
+        }
+    }
+}
+
+/* the bottom bar: candy tiles, each tab its own colour from the scheme;
+   the one shown bigger, glowing, its name in its colour */
 static void draw_tabbar(void)
 {
     static const char *const names[5] = { "Player", "Music", "Radio", "Playlist", "Settings" };
     static const int icons[5] = { IC_PLAY, IC_NOTE, IC_RADIO, IC_LIST, IC_GEAR };
+    const struct Theme *t = &themes[app.theme];
     int i, y0 = H - tabbar_h(), tw = (W - 2 * inset_side - DP(12)) / 5;
-    if (app.metal) {    /* a brushed steel bar, darker than the buttons, tinted a little */
-        metal_box_lit(0, y0, W, H, 0, C_ACC, 30, 120);
-    } else {
-        box(0, y0, W, H, 0, mixc(C_BG, C_HI, 10), 255);
-        box(0, y0, W, y0 + 1, 0, C_LINE, 255);
-    }
+    box(0, y0, W, H, 0, app.light ? mixc(C_BG, 0xFFFFFF, 160) : mixc(C_BG, 0x000000, 60), 255);
+    box(0, y0, W, y0 + 1, 0, C_LINE, 255);
     for (i = 0; i < 5; i++) {
         int on = (i == 0 && screen == SCR_PLAYER) || (i == 1 && screen == SCR_MUSIC && (mtab == 2 || mtab == 3 || mtab == 5)) ||
                  (i == 2 && screen == SCR_MUSIC && mtab == 1) || (i == 3 && screen == SCR_MUSIC && (mtab == 0 || mtab == 4)) ||
                  (i == 4 && (screen == SCR_SETTINGS || screen == SCR_VIS));
-        int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw;
-        rgb_t c = on ? C_ACC : C_DIM;
-        if (app.metal) {    /* the one shown: a bright tinted plate, dark ink */
-            c = on ? METAL_INK : app.light ? RGB(0x3A, 0x38, 0x48) : RGB(0xE4, 0xE2, 0xEC);
-            if (on) metal_box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), C_ACC, app.light ? 230 : 170);
-        } else if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
-        icon_hole_on = 1;       /* the gear's middle: the plate (or bar) behind it */
-        if (app.metal) icon_hole = on ? mixc(app.light ? RGB(0xE8, 0xE8, 0xEE) : RGB(0xC4, 0xC4, 0xCC), C_ACC, app.light ? 70 : 110)
-                                      : app.light ? RGB(0xC8, 0xC8, 0xD0) : RGB(0x5C, 0x5C, 0x66);
-        else icon_hole = on ? mixc(C_BG, C_ACC, 40) : mixc(C_BG, C_HI, 10);
-        icon(icons[i], (x0 + x1) / 2, y0 + DP(23), DP(22), c);
+        int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw, cx = (x0 + x1) / 2, cy = y0 + DP(26);
+        int half = on ? DP(20) : DP(17);
+        rgb_t c1 = trgb(t->grad[(i + 1) % 5]), c2 = trgb(t->grad[(i + 2) % 5]), mid, lab;
+        /* (a white or very light colour of the scheme would hide the white
+           icon: toward the scheme's accent instead) */
+        int l1 = (int)((c1 >> 16 & 255) * 3 + (c1 >> 8 & 255) * 6 + (c1 & 255)) / 10;
+        int l2 = (int)((c2 >> 16 & 255) * 3 + (c2 >> 8 & 255) * 6 + (c2 & 255)) / 10;
+        rgb_t acc = trgb(t->grad[app.theme == 3 ? 2 : 4]);
+        if (l1 > 185) c1 = mixc(c1, acc, 150);
+        if (l2 > 185) c2 = mixc(c2, acc, 150);
+        mid = mixc(c1, c2, 128);
+        if (on) {   /* the glow under it */
+            grad_box(cx - half - DP(4), cy - half - DP(1), cx + half + DP(4), cy + half + DP(5), half + DP(4), mid, mid, app.light ? 45 : 70);
+            grad_box(cx - half - DP(1), cy - half + DP(1), cx + half + DP(1), cy + half + DP(3), half * 6 / 10 + DP(1), mid, mid, app.light ? 70 : 100);
+        }
+        grad_box(cx - half, cy - half, cx + half, cy + half, half * 6 / 10, c1, c2, on ? 255 : 210);
+        icon_hole_on = 1;       /* the gear's middle: the tile */
+        icon_hole = mixc(c1, c2, 128);
+        icon(icons[i], cx + (icons[i] == IC_PLAY ? DP(1) : 0), cy, on ? DP(20) : DP(17), 0xFFFFFF);
         icon_hole_on = 0;
-        text_c(x0, x1, y0 + DP(45), names[i], 1, 11, c);
+        lab = on ? (app.light ? mixc(mid, 0x000000, 110) : mixc(mid, 0xFFFFFF, 40)) : C_DIM;
+        text_c(x0, x1, y0 + DP(54), names[i], 1, 11, lab);
         hit_add(x0, y0, x1, H, H_TAB, i, 0);
     }
 }
