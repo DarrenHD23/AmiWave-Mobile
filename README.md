@@ -45,11 +45,13 @@ The tab bar at the bottom has five screens:
 - **Podcasts**: search Apple's podcast directory; tap a show for its
   episodes, tap one to play it. Next and previous then go along the show's
   episodes. Star a show to keep it under Your podcasts, star an episode for
-  the favourites. ⋯ on an episode downloads it (into AmiWave's own folder):
+  the favourites. The arrow on an episode (or ⋯) downloads it (into AmiWave's own folder; a filled
+  pink disc once it's there):
   then it plays from the phone, offline. Episodes in AAC (.m4a, common for
   podcasts) play through the phone's own decoder: on Android straight from
   the link, on iPhone/iPad after a quick download. A show's episodes have
-  their own search box. AmiWave keeps track of how far you listened to each
+  their own search box, and *Newest* / *Oldest* sets their order (dates show
+  in the lists and on the Player). AmiWave keeps track of how far you listened to each
   episode (a green bar under it, *Finished* with a tick at the end) and
   goes on where you left off.
 - **Cover art**: the Player shows the cover of what's playing: the MP3's

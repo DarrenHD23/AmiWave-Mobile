@@ -68,7 +68,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal, show_art, art_online, wbest;
+    int cur, keep_on, metal, show_art, art_online, wbest, ep_old;
     char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
@@ -205,10 +205,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "cur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "epold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -247,6 +247,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "eqpre")) app.eq_pre = atoi(v);
             else if (!strcmp(p, "cur")) app.cur = atoi(v);
             else if (!strcmp(p, "keepon")) app.keep_on = atoi(v);
+            else if (!strcmp(p, "epold")) app.ep_old = atoi(v);
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
@@ -979,6 +980,27 @@ static struct Podcast pod_shows[PODCAST_MAX], pod_res[PODCAST_MAX];
 static int npod_shows, pod_res_n;
 static struct Episode pod_eps[EPISODE_MAX], pod_eres[EPISODE_MAX];
 static int npod_eps, pod_eres_n;
+static long date_key(const char *d);
+static int ep_cmp_old;
+static int ep_cmp(const void *a, const void *b)
+{
+    const struct Episode *x = a, *y = b;
+    long kx = date_key(x->date), ky = date_key(y->date);
+    if (kx == ky) return 0;
+    return ep_cmp_old ? (kx < ky ? -1 : 1) : (kx > ky ? -1 : 1);
+}
+/* the show's episodes newest first, or oldest first (a stable sort: the
+   feed's order kept within a day) */
+static void eps_sort(struct Episode *e, int n)
+{
+    int i, j;
+    ep_cmp_old = app.ep_old;
+    for (i = 1; i < n; i++) {           /* insertion: stable, and n is small */
+        struct Episode t = e[i];
+        for (j = i; j > 0 && ep_cmp(&e[j - 1], &t) > 0; j--) e[j] = e[j - 1];
+        e[j] = t;
+    }
+}
 static char pod_what[256];               /* the search; empty: the starred podcasts */
 static char pod_msg[160] = "";
 static char pod_show[128], pod_feed[512]; /* the show whose episodes are shown */
@@ -1040,6 +1062,7 @@ static void pod_poll(void)
     } else {
         npod_eps = pod_eres_n;
         memcpy(pod_eps, pod_eres, sizeof(pod_eps[0]) * (size_t)pod_eres_n);
+        eps_sort(pod_eps, npod_eps);
         if (pod_res_title[0] && !pod_show[0]) aw_strlcpy(pod_show, pod_res_title, sizeof(pod_show));
         if (pod_res_art[0]) aw_strlcpy(pod_art, pod_res_art, sizeof(pod_art));
         if (npod_eps) snprintf(pod_msg, sizeof(pod_msg), "%d episodes", npod_eps);
@@ -1070,7 +1093,7 @@ static void fav_star(const char *loc, const char *name)
    length from the player, else from the feed (a streamed MP3 has none).
    Played again, an episode goes on where it was left. */
 #define NPROG 600
-static struct Prog { char url[512]; unsigned long pos, dur; int fin; } prog[NPROG];
+static struct Prog { char url[512]; unsigned long pos, dur; int fin; char date[16]; } prog[NPROG];
 static int nprog, prog_dirty;
 static unsigned long prog_saved_at;
 static unsigned long resume_ms;          /* to seek to once the episode plays */
@@ -1103,7 +1126,7 @@ static void prog_save(void)
     f = SDL_RWFromFile(path, "wb");
     if (!f) return;
     for (i = 0; i < nprog; i++) {
-        snprintf(line, sizeof(line), "%s\t%lu\t%lu\t%d\n", prog[i].url, prog[i].pos, prog[i].dur, prog[i].fin);
+        snprintf(line, sizeof(line), "%s\t%lu\t%lu\t%d\t%s\n", prog[i].url, prog[i].pos, prog[i].dur, prog[i].fin, prog[i].date);
         SDL_RWwrite(f, line, 1, strlen(line));
     }
     SDL_RWclose(f);
@@ -1117,11 +1140,14 @@ static void prog_load(void)
     b = read_all(path, NULL);
     if (!b) return;
     for (p = strtok(b, "\r\n"); p && nprog < NPROG; p = strtok(NULL, "\r\n")) {
-        char *t1 = strchr(p, '\t'), *t2, *t3;
+        char *t1 = strchr(p, '\t'), *t2, *t3, *t4;
         if (!t1) continue;
         *t1++ = 0;
         t2 = strchr(t1, '\t'); if (!t2) continue; *t2++ = 0;
         t3 = strchr(t2, '\t'); if (!t3) continue; *t3++ = 0;
+        t4 = strchr(t3, '\t'); if (t4) *t4++ = 0;     /* the episode's date (later files) */
+        memset(&prog[nprog], 0, sizeof(prog[0]));
+        if (t4) aw_strlcpy(prog[nprog].date, t4, sizeof(prog[0].date));
         aw_strlcpy(prog[nprog].url, p, sizeof(prog[0].url));
         prog[nprog].pos = strtoul(t1, NULL, 10);
         prog[nprog].dur = strtoul(t2, NULL, 10);
@@ -1129,6 +1155,28 @@ static void prog_load(void)
         nprog++;
     }
     free(b);
+}
+
+/* an episode's date kept with its progress, for lists that don't have the feed */
+static void prog_date(const char *url, const char *date)
+{
+    struct Prog *p;
+    if (!date || !date[0]) return;
+    p = prog_get(url);
+    if (strcmp(p->date, date)) { aw_strlcpy(p->date, date, sizeof(p->date)); prog_dirty = 1; }
+}
+
+/* "30 Dec 2026" as a number that sorts by time (0 when it can't be read) */
+static long date_key(const char *d)
+{
+    static const char mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    int day = 0, year = 0;
+    char m[8] = "";
+    const char *f;
+    if (sscanf(d, "%d %3s %d", &day, m, &year) != 3) return 0;
+    f = strstr(mon, m);
+    if (!f || !m[0]) return 0;
+    return (long)year * 10000 + (long)((f - mon) / 3 + 1) * 100 + day;
 }
 
 /* 0..1000 listened, or -1 when not known */
@@ -1184,7 +1232,7 @@ static void prog_finished(const char *url)
 
 /* the show an episode was played from: next and previous go along its
    episode list (as shown, newest first: next is the one below) */
-static struct { char url[512], title[160]; long secs; int not_mp3; } ctx_eps[EPISODE_MAX];
+static struct { char url[512], title[160], date[32]; long secs; int not_mp3; } ctx_eps[EPISODE_MAX];
 static int nctx;
 static char ctx_show[128], ctx_art[512];
 
@@ -1194,6 +1242,7 @@ static void episode_ctx_set(void)
     for (i = 0; i < npod_eps && i < EPISODE_MAX; i++) {
         aw_strlcpy(ctx_eps[i].url, pod_eps[i].url, sizeof(ctx_eps[0].url));
         aw_strlcpy(ctx_eps[i].title, pod_eps[i].title, sizeof(ctx_eps[0].title));
+        aw_strlcpy(ctx_eps[i].date, pod_eps[i].date, sizeof(ctx_eps[0].date));
         ctx_eps[i].secs = pod_eps[i].secs;
         ctx_eps[i].not_mp3 = pod_eps[i].not_mp3;
     }
@@ -1225,6 +1274,7 @@ static void episode_play(int j)
     art_hint(ctx_eps[j].url, ctx_art);
     if (!prog_find(ctx_eps[j].url)) prog_get(ctx_eps[j].url);
     if (ctx_eps[j].secs > 0 && !prog_find(ctx_eps[j].url)->dur) prog_find(ctx_eps[j].url)->dur = (unsigned long)ctx_eps[j].secs * 1000;
+    prog_date(ctx_eps[j].url, ctx_eps[j].date);
     k = pl_find(&pl, ctx_eps[j].url);
     if (k < 0) { pl_add(&pl, ctx_eps[j].url, nm); k = pl.n - 1; list_save(&pl, "playlist.m3u"); }
     play_index(k);
@@ -1454,6 +1504,7 @@ static int sel_collect(void)
             if (addq_podcast) {     /* still a podcast episode later: its place kept, its picture */
                 struct Prog *pg = prog_get(row_loc(k));
                 if (!pg->dur && pod_eps[k].secs > 0) pg->dur = (unsigned long)pod_eps[k].secs * 1000;
+                prog_date(row_loc(k), pod_eps[k].date);
                 art_hint(row_loc(k), pod_art);
             }
         }
@@ -2316,7 +2367,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3083,6 +3134,37 @@ static int text2(int x, int y, const char *t, int bold, int size, rgb_t c, int w
 
 /* an episode of a show playing (portrait): the cover small beside the
    title, the controls, and under them the show's episodes to scroll and tap */
+/* a download button: an arrow into a tray; downloading: in the accent
+   with how far; downloaded: a filled accent disc */
+static void dl_button(int cx, int cy, const char *url)
+{
+    int q = dl_queued(url), r = DP(13);
+    rgb_t c = C_DIM;
+    if (dl_local(url)) {
+        box(cx - r, cy - r, cx + r, cy + r, r, C_ACC, 255);
+        c = C_ONACC;
+    } else if (q >= 0) {
+        box(cx - r, cy - r, cx + r, cy + r, r, mixc(C_BG, C_ACC, 70), 255);
+        if (q == 0) {       /* a bar under it: how far */
+            int w = 2 * r * dl_pct / 100;
+            box(cx - r, cy + r + DP(3), cx + r, cy + r + DP(6), DP(1), mixc(C_BG, 0xFFFFFF, 40), 255);
+            box(cx - r, cy + r + DP(3), cx - r + (w > DP(2) ? w : DP(2)), cy + r + DP(6), DP(1), C_ACC, 255);
+        }
+        c = C_ACC;
+    }
+    line(cx, cy - DP(7), cx, cy + DP(3), DP(2), c);
+    line(cx - DP(4), cy - DP(1), cx, cy + DP(3), DP(2), c);
+    line(cx + DP(4), cy - DP(1), cx, cy + DP(3), DP(2), c);
+    line(cx - DP(6), cy + DP(7), cx + DP(6), cy + DP(7), DP(2), c);
+}
+
+static void dl_tap(const char *url, const char *name, int aac)
+{
+    if (dl_local(url)) set_note("Downloaded: it plays offline");
+    else if (dl_queued(url) >= 0) set_note(dl_queued(url) == 0 ? "Downloading..." : "Waiting to download");
+    else { dl_add(url, name, aac); set_note("Downloading for offline listening"); }
+}
+
 /* the split player's list: 0 the show's episodes, 1 the playlist */
 static int sp_n(int src) { return src ? pl.n : nctx; }
 static const char *sp_url(int src, int i) { return src ? pl.it[i].loc : ctx_eps[i].url; }
@@ -3101,6 +3183,25 @@ static void sp_show(int src, int i, char *out, long size)
     if (d && d - pl.it[i].name < size) { memcpy(out, pl.it[i].name, (size_t)(d - pl.it[i].name)); out[d - pl.it[i].name] = 0; }
     else aw_strlcpy(out, app.plname[0] ? app.plname : "Playlist", size);
 }
+static long sp_secs(int src, int i);
+static const char *sp_date(int src, int i)
+{
+    struct Prog *pg;
+    if (!src) return ctx_eps[i].date;
+    pg = prog_find(pl.it[i].loc);
+    return pg ? pg->date : "";
+}
+/* "30 Dec 2026 · 24 min" */
+static void sp_sub(int src, int i, char *out, long size)
+{
+    long t = sp_secs(src, i);
+    const char *d = sp_date(src, i);
+    char len[32] = "";
+    if (t >= 3600) snprintf(len, sizeof(len), "%ld h %02ld min", t / 3600, t / 60 % 60);
+    else if (t >= 60) snprintf(len, sizeof(len), "%ld min", (t + 30) / 60);
+    else if (t > 0) snprintf(len, sizeof(len), "%ld s", t);
+    snprintf(out, size, "%s%s%s", d, d[0] && len[0] ? " \xb7 " : "", len);
+}
 static long sp_secs(int src, int i)
 {
     struct Prog *pg;
@@ -3112,7 +3213,7 @@ static long sp_secs(int src, int i)
 static void draw_player_episodes(int src, int now)
 {
     int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad, bottom = H - tabbar_h();
-    int side = DP(104), ly0, ly1, rowh = DP(72), i, total, idx = MS(6);
+    int side = DP(104), ly0, ly1, rowh = DP(78), i, total, idx = MS(6);
     static int last_now = -1, last_src = -1;
     const char *title, *artist;
     if (art_img && app.show_art) art_backdrop(H * 40 / 100);
@@ -3150,9 +3251,9 @@ static void draw_player_episodes(int src, int now)
         }
         if (ps.state == PS_ERROR || ps.state == PS_CONNECTING || ps.state == PS_BUFFERING)
             text(tx, y + DP(74), artist, 0, 13, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : C_DIM, tw);
-        else if (sp_secs(src, now) > 0) {
-            char d[48];
-            snprintf(d, sizeof(d), sp_secs(src, now) < 60 ? "%ld s" : "%ld min", sp_secs(src, now) < 60 ? sp_secs(src, now) : (sp_secs(src, now) + 30) / 60);
+        else {
+            char d[64];
+            sp_sub(src, now, d, sizeof(d));
             text(tx, y + DP(74), d, 0, 13, C_DIM, tw);
         }
     }
@@ -3182,24 +3283,28 @@ static void draw_player_episodes(int src, int now)
             if (ry + rowh < ly0 || ry > ly1) continue;
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 30), 255);
             if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(10), ry + rowh / 2, DP(16), C_ACC);
-            sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(30), DP(20)) == 2 ? DP(20) : 0;
+            sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(70), DP(20)) == 2 ? DP(20) : 0;
+            if (aw_strnicmp(sp_url(src, i), "http", 4) == 0 && prog_find(sp_url(src, i))) dl_button(x1 - DP(14), ry + rowh / 2, sp_url(src, i));
             pg = prog_find(sp_url(src, i));
             pm = prog_pm(sp_url(src, i));
             if (pg && pg->fin) {
                 rgb_t g = RGB(0x4C, 0xD9, 0x7B);
-                icon(IC_CHECK, x0 + DP(37), ry + sy + DP(38), DP(12), g);
-                text(x0 + DP(47), ry + sy + DP(31), "Finished", 1, 12, g, 0);
+                icon(IC_CHECK, x0 + DP(37), ry + sy + DP(36), DP(12), g);
+                text(x0 + DP(47), ry + sy + DP(29), "Finished", 1, 12, g, 0);
+                sp_sub(src, i, sub, sizeof(sub));
+                text(x0 + DP(55) + textw("Finished", 1, 12), ry + sy + DP(29), sub, 0, 12, C_DIM, x1 - x0 - DP(80) - textw("Finished", 1, 12));
             } else {
-                if (sp_secs(src, i) > 0) snprintf(sub, sizeof(sub), sp_secs(src, i) < 60 ? "%ld s" : "%ld min", sp_secs(src, i) < 60 ? sp_secs(src, i) : (sp_secs(src, i) + 30) / 60);
-                else sub[0] = 0;
-                text(x0 + DP(30), ry + sy + DP(29), sub, 0, 12, C_DIM, 0);
+                sp_sub(src, i, sub, sizeof(sub));
+                text(x0 + DP(30), ry + sy + DP(29), sub, 0, 12, C_DIM, x1 - x0 - DP(30));
                 if (pm > 0) {
-                    int bx0 = x0 + DP(90), bw = x1 - bx0 - DP(10), by = ry + sy + DP(36);
+                    int bx0 = x0 + DP(30), bw = (x1 - bx0) * 7 / 10, by = ry + sy + DP(48);
                     box(bx0, by, bx0 + bw, by + DP(4), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
                     box(bx0, by, bx0 + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                 }
             }
             hit_add(0, ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, src ? H_PLROW : H_CTXEP, i, 0);
+            if (aw_strnicmp(sp_url(src, i), "http", 4) == 0 && prog_find(sp_url(src, i)))
+                hit_add(x1 - DP(40), ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_DLSP, i + src * 10000, 0);
         }
         R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
     }
@@ -3333,6 +3438,7 @@ static void list_play(int k)
         art_hint(row_loc(k), pod_art);
         if (!prog_find(row_loc(k))) prog_get(row_loc(k));
         if (pod_eps[k].secs > 0 && !prog_find(row_loc(k))->dur) prog_find(row_loc(k))->dur = (unsigned long)pod_eps[k].secs * 1000;
+        prog_date(row_loc(k), pod_eps[k].date);
     }
     if (mtab == 0) { nctx = 0; play_index(k); }     /* from the playlist: next and back go along it */
     else {
@@ -3483,8 +3589,20 @@ static void draw_music(void)
         hit_add(pad, y, W - pad - DP(48), y + DP(44), H_PODBACK, 0, 0);
         y += DP(52);
         if (npod_eps && sel_mode) sel_bar(&y, "Episodes");
-        else if (npod_eps) {     /* a search in the episodes */
-            int x1 = W - pad;
+        else if (npod_eps) {     /* a search in the episodes, and the order */
+            int x1, bw = textw("Oldest", 1, 13) + DP(40);
+            const char *lab = app.ep_old ? "Oldest" : "Newest";
+            button_box(W - pad - bw, y, W - pad, y + DP(40), DP(20), C_SURF2, C_ACC, 46);
+            {   /* an arrow: down for newest first, up for oldest first */
+                int ax = W - pad - bw + DP(16), ay = y + DP(20), d = app.ep_old ? -1 : 1;
+                rgb_t ic = app.metal ? METAL_INK : C_TEXT;
+                line(ax, ay - DP(7) * d, ax, ay + DP(7) * d, DP(2), ic);
+                line(ax - DP(5), ay + DP(2) * d, ax, ay + DP(7) * d, DP(2), ic);
+                line(ax + DP(5), ay + DP(2) * d, ax, ay + DP(7) * d, DP(2), ic);
+            }
+            text_c(W - pad - bw + DP(24), W - pad - DP(4), y + DP(20), lab, 1, 13, app.metal ? METAL_INK : C_TEXT);
+            hit_add(W - pad - bw, y - DP(4), W - pad, y + DP(44), H_EPSORT, 0, 0);
+            x1 = W - pad - bw - DP(8);
             box(pad, y, x1, y + DP(40), DP(12), C_SURF, 255);
             icon(IC_SEARCH, pad + DP(22), y + DP(20), DP(16), C_DIM);
             text(pad + DP(42), y + DP(11), ep_filter[0] ? ep_filter : "Search the episodes", 0, 15, ep_filter[0] ? C_TEXT : C_DIM, x1 - pad - DP(84));
@@ -3538,7 +3656,7 @@ static void draw_music(void)
         int tick = mtab == 5 || mtab == 1 || mtab == 2 || (pods_mode && pod_view);    /* a tick box first */
         int eps = pods_mode && pod_view;     /* episodes: the title over two lines, wide */
         int sh = tick && !eps ? DP(40) : 0;      /* the square and star after it */
-        int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22));
+        int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22)) - (eps ? DP(40) : 0);
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
@@ -3567,7 +3685,8 @@ static void draw_music(void)
                 }
                 if (!picking) hit_add(pad - DP(8), hy0, pad + DP(38), hy1, H_TICK, k, 0);
             }
-            if (eps) {      /* the star on the right, over the ... */
+            if (eps) {      /* the download button; the star on the right, over the ... */
+                dl_button(W - pad - DP(54), ry + rowh / 2, pod_eps[k].url);
                 icon(row_starred(k) ? IC_STAR : IC_STAR_O, W - pad - DP(14), ry + DP(22), DP(20), RGB(0xFF, 0xD1, 0x66));
                 hit_add(W - pad - DP(40), hy0, W, ry + DP(40) > hy0 ? ry + DP(40) : hy0, H_ROWSTAR, k, 0);
             } else if (!picking || tick) {
@@ -3644,6 +3763,7 @@ static void draw_music(void)
                 hit_add(pad + DP(44), hy0, W, hy1, H_ROW, k, 0);
                 hit_add(pad - DP(8), hy0, pad + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             }
+            if (eps && !picking) hit_add(W - pad - DP(76), hy0, W - pad - DP(32), hy1, H_DLEP, k, 0);   /* over the row's tap */
         }
         total = row * rowh;
         if (!row) {
@@ -3947,6 +4067,37 @@ static void tap(const struct Hit *h, int x, int y)
     case H_ARTTOG: app.show_art = !app.show_art; break;
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
+    case H_DLEP:
+        if (h->arg < npod_eps) {
+            char n[AW_STR];
+            snprintf(n, sizeof(n), "%s - %s", pod_show, pod_eps[h->arg].title);
+            dl_tap(pod_eps[h->arg].url, n, pod_eps[h->arg].not_mp3);
+        }
+        break;
+    case H_DLSP: {
+        int src = h->arg / 10000, i = h->arg % 10000;
+        if (i >= sp_n(src)) break;
+        if (src) {      /* AAC by its name (the feed said so when it was added) */
+            const char *u = pl.it[i].loc, *q = strchr(u, '?');
+            long l = q ? (long)(q - u) : (long)strlen(u);
+            dl_tap(u, pl.it[i].name, l > 4 && (!aw_strnicmp(u + l - 4, ".m4a", 4) || !aw_strnicmp(u + l - 4, ".aac", 4)));
+        }
+        else {
+            char n[AW_STR];
+            snprintf(n, sizeof(n), "%s - %s", ctx_show, ctx_eps[i].title);
+            dl_tap(ctx_eps[i].url, n, ctx_eps[i].not_mp3);
+        }
+        break;
+    }
+    case H_EPSORT:      /* newest first <-> oldest first */
+        app.ep_old = !app.ep_old;
+        sel_end();
+        eps_sort(pod_eps, npod_eps);
+        scroll[MS(4)] = 0;
+        if (nctx && !strcmp(ctx_show, pod_show)) episode_ctx_set();    /* next and back follow it */
+        set_note(app.ep_old ? "Oldest episodes first" : "Newest episodes first");
+        prefs_save();
+        break;
     case H_SKIPB: player_seek_ms((long)ps.elapsed_ms - 15000, ps.duration_ms); break;
     case H_SKIPF: player_seek_ms((long)ps.elapsed_ms + 15000, ps.duration_ms); break;
     case H_SEG:
@@ -4276,7 +4427,12 @@ int main(int argc, char **argv)
                 pod_eps[npod_eps].secs = ctx_eps[npod_eps].secs;
             }
             aw_strlcpy(pod_eps[0].title, "[Q&A+] How Long Before The Voyagers Get Overtaken by the probes we launch next?", sizeof(pod_eps[0].title));
-            aw_strlcpy(pod_eps[1].date, "Dec 28, 2026", sizeof(pod_eps[1].date));
+            {
+                static const char *const dd[] = { "30 Dec 2026", "2 Nov 2025", "28 Dec 2026", "15 Jan 2026", "24 Dec 2026", "1 Mar 2024", "23 Dec 2026" };
+                int q;
+                for (q = 0; q < npod_eps && q < 7; q++) aw_strlcpy(pod_eps[q].date, dd[q], sizeof(pod_eps[0].date));
+                eps_sort(pod_eps, npod_eps);
+            }
             aw_strlcpy(pod_show, "Universe Today Podcast", sizeof(pod_show));
             pod_view = 1; mtab = 3; screen = SCR_MUSIC;
         }
