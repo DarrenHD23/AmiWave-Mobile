@@ -156,6 +156,17 @@ static int file_open(struct DSource *s, const char *path)
             }
         }
     }
+    /* a second ID3v2 tag right after the first (some taggers add one): its
+       picture would be decoded as noise */
+    {
+        int more;
+        for (more = 0; more < 3; more++) {
+            unsigned char h2[10];
+            SDL_RWseek(s->f, start, RW_SEEK_SET);
+            if (SDL_RWread(s->f, h2, 1, 10) != 10 || h2[0] != 'I' || h2[1] != 'D' || h2[2] != '3' || h2[3] < 2 || h2[3] > 4) break;
+            start += 10 + (long)syncsafe(h2 + 6) + ((h2[5] & 0x10) ? 10 : 0);
+        }
+    }
     end = (long)SDL_RWsize(s->f);
     s->audio_start = start;
     s->audio_end = end;
@@ -171,6 +182,30 @@ static int file_open(struct DSource *s, const char *path)
                 memcpy(t, v1 + 33, 30); t[30] = 0;
                 aw_utf8_to_latin1(s->artist, (unsigned char *)t, 30, sizeof(s->artist)); aw_trim(s->artist);
             }
+        }
+    }
+    /* an APE tag (and Lyrics3) at the end, before any ID3v1: not audio either
+       (played, it's a burst of noise at the end of the song) */
+    {
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            unsigned char ft[32];
+            long e = s->audio_end;
+            if (e - s->audio_start < 64) break;
+            SDL_RWseek(s->f, e - 32, RW_SEEK_SET);
+            if (SDL_RWread(s->f, ft, 1, 32) != 32) break;
+            if (!memcmp(ft, "APETAGEX", 8)) {
+                long tsz = (long)ft[12] | (long)ft[13] << 8 | (long)ft[14] << 16 | (long)ft[15] << 24;
+                long flags = (long)ft[20] | (long)ft[21] << 8 | (long)ft[22] << 16 | (long)ft[23] << 24;
+                if (flags & 0x80000000L) tsz += 32;             /* it has a header too */
+                if (tsz > 0 && tsz < e - s->audio_start) s->audio_end = e - tsz;
+            } else if (!memcmp(ft + 23, "LYRICS200", 9)) {
+                long tsz;                                      /* 6 digits before LYRICS200 */
+                char d[7];
+                memcpy(d, ft + 17, 6); d[6] = 0;
+                tsz = atol(d) + 15;
+                if (tsz > 15 && tsz < e - s->audio_start) s->audio_end = e - tsz;
+            } else break;
         }
     }
     if (s->audio_end > s->audio_start) {

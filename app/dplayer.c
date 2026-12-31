@@ -414,6 +414,8 @@ static int play_one(const char *url)
     unsigned long base_ms = 0, frames_base = 0, t_dec = 0, t_win = SDL_GetTicks(), audio_ms = 0;
     int eof = 0, result = 0, started = 0, r;
     int ramp = 0;                   /* a fade in over the first 10 ms (start, seek): no click */
+    int lock = 0, odd = 0;          /* frames in a row that agree; ones that don't, since */
+    unsigned lk_rate = 0, lk_layer = 0, lk_mode = 0;
     long remain = 0;
 
     if (!in || !pcm) { free(in); free(pcm); set_state(PS_ERROR, "Out of memory"); return -1; }
@@ -471,6 +473,7 @@ static int play_one(const char *url)
                 if (dev) aq_clear();
                 base_ms = (unsigned long)((unsigned long long)src.mi.duration_ms * (unsigned long)pm / 100000);
                 ramp = 0;
+                lock = 0;
                 frames_base = vis_written;
             }
         }
@@ -523,6 +526,18 @@ static int play_one(const char *url)
             result = -1;
             break;
         }
+        /* only frames that look like the song's: at the start, two in a row
+           alike first (leftover tag data can hold something that looks like
+           a frame and decodes as noise); later, a lone odd one is skipped */
+        if (mf.header.samplerate != lk_rate || (unsigned)mf.header.layer != lk_layer || (MAD_NCHANNELS(&mf.header) == 1) != (lk_mode == 1)) {
+            if (lock >= 2 && ++odd < 3) continue;
+            lk_rate = mf.header.samplerate; lk_layer = (unsigned)mf.header.layer; lk_mode = MAD_NCHANNELS(&mf.header) == 1;
+            lock = 1;
+            odd = 0;
+            continue;
+        }
+        odd = 0;
+        if (lock < 2) lock++;
         mad_synth_frame(&msy, &mf);
         t_dec += SDL_GetTicks() - t0;
         if (!open_audio(mf.header.samplerate)) { set_state(PS_ERROR, "No sound output"); result = -1; break; }
