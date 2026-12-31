@@ -603,6 +603,18 @@ static const char *dl_local(const char *url);
 static struct Prog *prog_find(const char *url);
 static void prog_start(const char *url, unsigned long feed_dur);
 
+/* the player's title, artist (and so its cover) are for this list entry:
+   the same address, the same through the phone's decoder, or its download */
+static int ps_for(const char *loc)
+{
+    const char *d;
+    if (!ps.loc[0] || !loc || !loc[0]) return 0;
+    if (!strcmp(ps.loc, loc)) return 1;
+    if (!strncmp(ps.loc, "pcast:", 6) && !strcmp(ps.loc + 6, loc)) return 1;
+    d = dl_local(loc);
+    return d && !strcmp(ps.loc, d);
+}
+
 static void play_index(int i)
 {
     const char *local;
@@ -1524,7 +1536,7 @@ static char art_asked[1400];            /* the key the thread works on */
 static SDL_Thread *art_th;
 static volatile int art_done;
 static uint32_t *art_res;
-static char art_j_loc[1024], art_j_what[400], art_j_url[512];
+static char art_j_loc[1024], art_j_what[400], art_j_url[512], art_j_artist[200], art_j_title[300];
 static int art_j_stream, art_j_online;
 static struct { char loc[512], url[512]; } art_hints[32];
 static int art_nhints;
@@ -1556,7 +1568,15 @@ static int art_thread(void *ud)
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);     /* the sound goes first */
     if (art_j_url[0]) im = art_from_url(art_j_url);
     if (!im && !art_j_stream && aw_strnicmp(art_j_loc, "http", 4)) im = art_from_file(art_j_loc);
-    if (!im && art_j_online && art_j_what[0]) im = art_lookup(art_j_what, 0);
+    if (!im && art_j_online && art_j_artist[0] && art_j_title[0]) im = art_lookup_song(art_j_artist, art_j_title, 0);
+    else if (!im && art_j_online && art_j_what[0]) {     /* a stream's "Artist - Title" */
+        const char *d = strstr(art_j_what, " - ");
+        if (d) {
+            char a[200];
+            aw_strlcpy(a, art_j_what, (long)(d - art_j_what) + 1 < (long)sizeof(a) ? (long)(d - art_j_what) + 1 : (long)sizeof(a));
+            im = art_lookup_song(a, d + 3, 0);
+        }
+    }
     art_res = im;
     art_done = 1;
     return 0;
@@ -1583,11 +1603,16 @@ static void art_poll(void)
     }
     if (app.cur < 0 || app.cur >= pl.n) return;
     loc = pl.it[app.cur].loc;
+    /* the player's title and artist only once they're this song's: a
+       left-over name from the song before must not fetch its cover */
+    if (!ps_for(loc)) {
+        if (strncmp(art_have, loc, strlen(loc)) || art_have[strlen(loc)] != '|') { free(art_img); art_img = NULL; art_have[0] = 0; }
+        return;
+    }
     what[0] = 0;
-    if (ps.artist[0] && ps.title[0]) snprintf(what, sizeof(what), "%s %s", ps.artist, ps.title);
+    if (ps.artist[0] && ps.title[0]) snprintf(what, sizeof(what), "%s - %s", ps.artist, ps.title);
     else if (ps.stream && ps.title[0] && strstr(ps.title, " - ")) aw_strlcpy(what, ps.title, sizeof(what));
-    /* a file's art doesn't change with its title: only a stream's does */
-    snprintf(key, sizeof(key), "%s|%s", loc, ps.stream && !art_hint_for(loc) ? what : "");
+    snprintf(key, sizeof(key), "%s|%s", loc, art_hint_for(loc) ? "" : what);
     if (!strcmp(key, art_asked) || art_th) return;
     if (strcmp(key, art_have)) { free(art_img); art_img = NULL; art_have[0] = 0; }
     /* not while a song is starting: decoding a big cover then could hold up
@@ -1596,6 +1621,8 @@ static void art_poll(void)
     aw_strlcpy(art_asked, key, sizeof(art_asked));
     aw_strlcpy(art_j_loc, loc, sizeof(art_j_loc));
     aw_strlcpy(art_j_what, what, sizeof(art_j_what));
+    aw_strlcpy(art_j_artist, ps.stream ? "" : ps.artist, sizeof(art_j_artist));
+    aw_strlcpy(art_j_title, ps.stream ? "" : ps.title, sizeof(art_j_title));
     aw_strlcpy(art_j_url, art_hint_for(loc) ? art_hint_for(loc) : "", sizeof(art_j_url));
     art_j_stream = ps.stream || !aw_strnicmp(loc, "http", 4);
     art_j_online = app.art_online;
@@ -2950,14 +2977,13 @@ static void now_texts(const char **title, const char **artist)
 {
     static char t[AW_STR], a[AW_STR * 2];
     const char *name = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].name : "";
-    {   /* the player's title only when it's for this song (it changes a moment later) */
-        const char *loc = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].loc : "";
-        int mine = ps.loc[0] && (!strcmp(ps.loc, loc) || !strncmp(ps.loc, "pcast:", 6) || strstr(ps.loc, "/Podcasts/"));
-        aw_strlcpy(t, ps.title[0] && mine ? ps.title : name[0] ? name : "AmiWave", sizeof(t));
-    }
+    /* the player's title and artist only when they're for this song (they change a moment later) */
+    const char *loc = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].loc : "";
+    int mine = ps_for(loc);
+    aw_strlcpy(t, ps.title[0] && mine ? ps.title : name[0] ? name : "AmiWave", sizeof(t));
     a[0] = 0;
     if (ps.state == PS_ERROR || ps.message[0]) aw_strlcpy(a, ps.message, sizeof(a));
-    else if (ps.artist[0]) aw_strlcpy(a, ps.artist, sizeof(a));
+    else if (ps.artist[0] && mine) aw_strlcpy(a, ps.artist, sizeof(a));
     else if (!pl.n) aw_strlcpy(a, "Add music under Music, or pick a station under Radio", sizeof(a));
     else if (ps.state == PS_STOPPED) aw_strlcpy(a, "Press play", sizeof(a));
     *title = t;

@@ -174,20 +174,89 @@ static int first_artwork(const char *body, char *out, long outsize)
     return 1;
 }
 
+/* letters and digits only, lower case, without a leading "the": for
+   comparing artist names */
+static void art_norm(char *out, const char *in, long size)
+{
+    long n = 0;
+    if (!aw_strnicmp(in, "the ", 4)) in += 4;
+    for (; *in && n < size - 1; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80) out[n++] = (char)c;
+    }
+    out[n] = 0;
+}
+
+/* a JSON string value after key in [p, end), into out (unescaped \/) */
+static int json_str(const char *p, const char *end, const char *key, char *out, long size)
+{
+    const char *k = strstr(p, key), *q, *e;
+    char *s;
+    if (!k || k >= end) return 0;
+    q = strchr(k + strlen(key), '"');
+    if (!q || q >= end) return 0;
+    q++;
+    for (e = q; *e && *e != '"' && e < end; e++) if (*e == '\\' && e[1]) e++;
+    if (e - q >= size) return 0;
+    memcpy(out, q, (size_t)(e - q));
+    out[e - q] = 0;
+    while ((s = strstr(out, "\\/")) != NULL) memmove(s, s + 1, strlen(s));
+    return 1;
+}
+
+/* Apple's directory. A song (artist given): only a result by that artist
+   counts, so a wrong cover is never shown; a show: the first */
 uint32_t *art_lookup(const char *what, int podcast)
 {
-    char url[700], q[400], utf[400], art[600];
+    return art_lookup_song(podcast ? NULL : "", what, podcast);
+}
+
+uint32_t *art_lookup_song(const char *artist, const char *title, int podcast)
+{
+    char url[900], term[500], q[600], utf[600], art[600], want[200];
     char *body;
+    const char *p;
     long len = 0;
     uint32_t *img = NULL;
-    if (!what || !what[0]) return NULL;
-    aw_latin1_to_utf8(utf, what, sizeof(utf));
+    if (!title || !title[0]) return NULL;
+    if (artist && artist[0]) snprintf(term, sizeof(term), "%s %s", artist, title);
+    else aw_strlcpy(term, title, sizeof(term));
+    aw_latin1_to_utf8(utf, term, sizeof(utf));
     url_enc(q, utf, sizeof(q));
-    snprintf(url, sizeof(url), "https://itunes.apple.com/search?media=%s&entity=%s&limit=1&term=%s",
-             podcast ? "podcast" : "music", podcast ? "podcast" : "song", q);
+    snprintf(url, sizeof(url), "https://itunes.apple.com/search?media=%s&entity=%s&limit=%d&term=%s",
+             podcast ? "podcast" : "music", podcast ? "podcast" : "song", artist && artist[0] ? 10 : 1, q);
     body = aw_http_get(url, &len);
     if (!body) return NULL;
-    if (first_artwork(body, art, sizeof(art))) img = art_from_url(art);
+    if (!artist || !artist[0]) {
+        if (first_artwork(body, art, sizeof(art))) img = art_from_url(art);
+        free(body);
+        return img;
+    }
+    {   /* the artist in UTF-8, normalised, as Apple spells names */
+        char a8[300];
+        aw_latin1_to_utf8(a8, artist, sizeof(a8));
+        art_norm(want, a8, sizeof(want));
+    }
+    p = strstr(body, "\"results\"");
+    while (p && want[0] && !img) {
+        const char *st = strstr(p, "\"wrapperType\""), *nx;
+        char name[300], got[200];
+        if (!st) break;
+        nx = strstr(st + 13, "\"wrapperType\"");
+        if (!nx) nx = st + strlen(st);
+        if (json_str(st, nx, "\"artistName\"", name, sizeof(name))) {
+            art_norm(got, name, sizeof(got));
+            if (got[0] && (strstr(got, want) || strstr(want, got)) &&
+                json_str(st, nx, "\"artworkUrl100\"", art, sizeof(art) - 8)) {
+                char *s = strstr(art, "100x100");
+                if (s) memcpy(s, "600x600", 7);
+                img = art_from_url(art);
+            }
+        }
+        p = nx;
+        if (!*nx) break;
+    }
     free(body);
     return img;
 }

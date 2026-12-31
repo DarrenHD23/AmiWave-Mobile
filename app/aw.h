@@ -138,6 +138,7 @@ void aac_close(void);
 uint32_t *art_from_file(const char *path);          /* the MP3's ID3 picture */
 uint32_t *art_from_url(const char *url);
 uint32_t *art_lookup(const char *what, int podcast); /* Apple's directory: "artist title" or a show */
+uint32_t *art_lookup_song(const char *artist, const char *title, int podcast); /* only a cover by that artist */
 
 /* ---- platform bits ------------------------------------------------------ */
 
