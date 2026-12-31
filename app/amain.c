@@ -2515,7 +2515,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3440,7 +3440,9 @@ static void draw_player_episodes(int src, int now)
             char sub[96];
             if (ry + rowh < ly0 || ry > ly1) continue;
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 30), 255);
-            if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(10), ry + rowh / 2, DP(16), C_ACC);
+            /* the star (the favourites) on the left; the one playing: its sign under it */
+            icon(pl_find(&favs, sp_url(src, i)) >= 0 ? IC_STAR : IC_STAR_O, x0 + DP(9), ry + DP(17), DP(18), RGB(0xFF, 0xD1, 0x66));
+            if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(9), ry + DP(47), DP(14), C_ACC);
             sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(70), DP(20)) == 2 ? DP(20) : 0;
             if (aw_strnicmp(sp_url(src, i), "http", 4) == 0 && prog_find(sp_url(src, i))) dl_button(x1 - DP(14), ry + rowh / 2, sp_url(src, i));
             pg = prog_find(sp_url(src, i));
@@ -3463,6 +3465,8 @@ static void draw_player_episodes(int src, int now)
             hit_add(0, ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, src ? H_PLROW : H_CTXEP, i, 0);
             if (aw_strnicmp(sp_url(src, i), "http", 4) == 0 && prog_find(sp_url(src, i)))
                 hit_add(x1 - DP(40), ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_DLSP, i + src * 10000, 0);
+            if (ry + DP(36) > ly0)
+                hit_add(0, ry > ly0 ? ry : ly0, x0 + DP(26), ry + DP(36), H_SPSTAR, i + src * 10000, 0);
         }
         R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
     }
@@ -4285,6 +4289,16 @@ static void tap(const struct Hit *h, int x, int y)
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
     case H_GENRE: sheet_open(SH_GENRE, 0); break;
+    case H_SPSTAR: {    /* a star in the player's list: the favourites */
+        int src = h->arg / 10000, i = h->arg % 10000;
+        char u[1024], n[AW_STR];
+        if (i >= sp_n(src)) break;
+        aw_strlcpy(u, sp_url(src, i), sizeof(u));
+        if (src) aw_strlcpy(n, pl.it[i].name, sizeof(n));
+        else snprintf(n, sizeof(n), "%s - %s", ctx_show, ctx_eps[i].title);
+        fav_star(u, n);
+        break;
+    }
     case H_DISCRETRY: disc_fetch(1); break;
     case H_DLEP:
         if (h->arg < npod_eps) {
