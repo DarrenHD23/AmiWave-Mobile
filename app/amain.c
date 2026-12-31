@@ -4320,30 +4320,38 @@ static void draw_music(void)
             else aw_strlcpy(gn, rgenres[g].name, sizeof(gn));
             icon(IC_RADIO, pad + DP(10), y + DP(10), DP(15), C_ACC);
             text(pad + DP(24), y + DP(1), "Stations:", 1, 13, C_DIM, 0);
-            text(pad + DP(30) + textw("Stations:", 1, 13), y + DP(1), gn, 1, 13, C_ACC, 0);
-            icon(IC_CHEV, pad + DP(42) + textw("Stations:", 1, 13) + textw(gn, 1, 13), y + DP(10), DP(11), C_ACC);
-            hit_add(pad, y - DP(6), pad + DP(70) + textw("Stations:", 1, 13) + textw(gn, 1, 13), y + DP(26), H_RGENRE, 0, 0);
             vx = W - pad - view_switch(W - pad, y) - DP(10);
-            if (radio_th) text(vx - textw("Finding...", 0, 13), y + DP(1), "Finding...", 0, 13, C_DIM, 0);
+            {
+                int gx = pad + DP(30) + textw("Stations:", 1, 13), gw = vx - gx - DP(18);
+                int shown = textw(gn, 1, 13) < gw ? textw(gn, 1, 13) : gw;
+                text(gx, y + DP(1), gn, 1, 13, C_ACC, gw);
+                icon(IC_CHEV, gx + shown + DP(10), y + DP(10), DP(11), C_ACC);
+            }
+            hit_add(pad, y - DP(6), vx, y + DP(26), H_RGENRE, 0, 0);
             y += DP(30);
+            if (radio_th) { text(pad + DP(24), y - DP(4), "Finding stations...", 0, 13, C_DIM, 0); y += DP(22); }
             if (!radio_th && !nstations) msg = radio_msg;
         }
         if (pods_mode && !pod_what[0]) {    /* discover: which chart; how it's going */
             char g[80];
             disc_fetch(0);
             snprintf(g, sizeof(g), "%s", genres[disc_genre_i].name);
-            icon(IC_STAR, pad + DP(10), y + DP(10), DP(15), C_STAR);
-            text(pad + DP(24), y + DP(1), "Top podcasts:", 1, 13, C_DIM, 0);
-            text(pad + DP(30) + textw("Top podcasts:", 1, 13), y + DP(1), g, 1, 13, C_ACC, 0);
-            icon(IC_CHEV, pad + DP(42) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(10), DP(11), C_ACC);
-            hit_add(pad, y - DP(6), pad + DP(70) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(26), H_GENRE, 0, 0);
-            {
+            {   /* the chart's name (cut short before the switch); how it's going on a line of its own */
                 int vx = W - pad - view_switch(W - pad, y) - DP(10);
-                if (pod_th || (!ndisc && pod_msg[0])) text(vx - textw(pod_th ? "Finding..." : "Tap to try again", 0, 13), y + DP(1),
-                                                           pod_th ? "Finding..." : "Tap to try again", 0, 13, C_DIM, 0);
-                if (!pod_th && !ndisc && pod_msg[0]) hit_add(W / 2, y - DP(6), vx, y + DP(26), H_DISCRETRY, 0, 0);
+                int gx = pad + DP(30) + textw("Top podcasts:", 1, 13), gw = vx - gx - DP(18), shown;
+                icon(IC_STAR, pad + DP(10), y + DP(10), DP(15), C_STAR);
+                text(pad + DP(24), y + DP(1), "Top podcasts:", 1, 13, C_DIM, 0);
+                text(gx, y + DP(1), g, 1, 13, C_ACC, gw);
+                shown = textw(g, 1, 13) < gw ? textw(g, 1, 13) : gw;
+                icon(IC_CHEV, gx + shown + DP(10), y + DP(10), DP(11), C_ACC);
+                hit_add(pad, y - DP(6), vx, y + DP(26), H_GENRE, 0, 0);
+                y += DP(30);
+                if (pod_th || (!ndisc && pod_msg[0])) {
+                    text(pad + DP(24), y - DP(4), pod_th ? "Finding podcasts..." : "The directory didn't answer: tap to try again", 0, 13, C_DIM, W - 2 * pad - DP(24));
+                    if (!pod_th) hit_add(pad, y - DP(8), W - pad, y + DP(18), H_DISCRETRY, 0, 0);
+                    y += DP(22);
+                }
             }
-            y += DP(30);
         } else if (pods_mode && !pod_view && npod_shows && !pod_th) {     /* search results: the count, and the switch */
             text(pad + DP(4), y, pod_msg, 0, 14, C_DIM, W - 2 * pad - DP(90));
             view_switch(W - pad, y);
