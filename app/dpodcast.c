@@ -80,21 +80,12 @@ static void url_enc(char *dst, const char *s, long dsize)
     dst[o] = 0;
 }
 
-int podcast_search(const char *what, struct Podcast *out, int max, char *err, int errlen)
+/* Apple's results (a search or a lookup) into out: the shows with a feed */
+static int parse_results(const char *body, long len, struct Podcast *out, int max)
 {
-    char url[600], q[300], utf[300];
-    char *body;
-    const char *p, *end;
-    long len = 0;
+    const char *p = strstr(body, "\"results\""), *end = body + len;
     int n = 0;
-    aw_latin1_to_utf8(utf, what, sizeof(utf));
-    url_enc(q, utf, sizeof(q));
-    snprintf(url, sizeof(url), "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=%d&term=%s", max, q);
-    body = aw_http_get(url, &len);
-    if (!body) { aw_strlcpy(err, "The podcast directory didn't answer", errlen); return 0; }
-    p = strstr(body, "\"results\"");
     p = p ? strchr(p, '[') : NULL;
-    end = body + len;
     while (p && p < end && n < max) {
         const char *o = strchr(p, '{'), *e, *k;
         struct Podcast s;
@@ -115,16 +106,77 @@ int podcast_search(const char *what, struct Podcast *out, int max, char *err, in
                 else if (!strcmp(key, "artistName")) aw_strlcpy(s.author, val, sizeof(s.author));
                 else if (!strcmp(key, "feedUrl")) aw_strlcpy(s.feed, val, sizeof(s.feed));
                 else if (!strcmp(key, "artworkUrl600")) aw_strlcpy(s.art, val, sizeof(s.art));
-            } else k = json_skip(k, e);
+                else if (!strcmp(key, "primaryGenreName")) aw_strlcpy(s.genre, val, sizeof(s.genre));
+            } else {
+                if (!strcmp(key, "collectionId")) s.id = atol(k);
+                k = json_skip(k, e);
+            }
             while (k < e && (*k == ',' || *k == ' ' || *k == '\n' || *k == '\r')) k++;
         }
         aw_trim(s.name);
         if (s.name[0] && s.feed[0]) out[n++] = s;
         p = e < end ? e + 1 : end;
     }
+    return n;
+}
+
+int podcast_search(const char *what, struct Podcast *out, int max, char *err, int errlen)
+{
+    char url[600], q[300], utf[300];
+    char *body;
+    long len = 0;
+    int n;
+    aw_latin1_to_utf8(utf, what, sizeof(utf));
+    url_enc(q, utf, sizeof(q));
+    snprintf(url, sizeof(url), "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=%d&term=%s", max, q);
+    body = aw_http_get(url, &len);
+    if (!body) { aw_strlcpy(err, "The podcast directory didn't answer", errlen); return 0; }
+    n = parse_results(body, len, out, max);
     free(body);
     if (!n) aw_strlcpy(err, "No podcasts found", errlen);
     return n;
+}
+
+/* Apple's chart of the top shows (genre 0: all of them) for a country
+   ("us", "ca", ...): the ids from the chart, then the shows (with their
+   feeds) in one lookup, put back in the chart's order */
+int podcast_top(int genre, const char *cc, struct Podcast *out, int max, char *err, int errlen)
+{
+    char url[1400], g[24] = "";
+    long ids[60], len = 0;
+    int nid = 0, n, i, j, k;
+    char *body;
+    const char *p;
+    struct Podcast *got;
+    if (max > 60) max = 60;
+    if (genre) snprintf(g, sizeof(g), "/genre=%d", genre);
+    snprintf(url, sizeof(url), "https://itunes.apple.com/%s/rss/toppodcasts/limit=%d%s/json", cc && cc[0] ? cc : "us", max, g);
+    body = aw_http_get(url, &len);
+    if (!body) { aw_strlcpy(err, "The podcast directory didn't answer", errlen); return 0; }
+    for (p = body; nid < max && (p = strstr(p, "\"im:id\"")) != NULL; ) {
+        p += 7;
+        while (*p == ':' || *p == ' ' || *p == '"') p++;
+        if (*p >= '0' && *p <= '9') {
+            long v = atol(p);
+            for (j = 0; j < nid && ids[j] != v; j++) ;
+            if (j == nid) ids[nid++] = v;
+        }
+    }
+    free(body);
+    if (!nid) { aw_strlcpy(err, "No chart came back", errlen); return 0; }
+    k = snprintf(url, sizeof(url), "https://itunes.apple.com/lookup?entity=podcast&id=");
+    for (i = 0; i < nid && k < (int)sizeof(url) - 24; i++) k += snprintf(url + k, sizeof(url) - (size_t)k, "%s%ld", i ? "," : "", ids[i]);
+    body = aw_http_get(url, &len);
+    if (!body) { aw_strlcpy(err, "The podcast directory didn't answer", errlen); return 0; }
+    got = malloc(sizeof(*got) * (size_t)nid);
+    if (!got) { free(body); return 0; }
+    n = parse_results(body, len, got, nid);
+    free(body);
+    for (i = 0, k = 0; i < nid && k < max; i++)         /* the chart's order */
+        for (j = 0; j < n; j++) if (got[j].id == ids[i]) { out[k++] = got[j]; break; }
+    free(got);
+    if (!k) aw_strlcpy(err, "No podcasts found", errlen);
+    return k;
 }
 
 /* ---- RSS ------------------------------------------------------------------- */

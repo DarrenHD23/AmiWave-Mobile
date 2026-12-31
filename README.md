@@ -50,7 +50,9 @@ The tab bar at the bottom has five screens:
   then it plays from the phone, offline. Episodes in AAC (.m4a, common for
   podcasts) play through the phone's own decoder: on Android straight from
   the link, on iPhone/iPad after a quick download. A show's episodes have
-  their own search box, and *Newest* / *Oldest* sets their order (dates show
+  their own search box. With no search, Podcasts shows your podcasts, then
+  suggestions from your last podcast searches, then Apple's top podcasts
+  (tap *Top podcasts: All* for a genre). Episodes have their own search box, and *Newest* / *Oldest* sets their order (dates show
   in the lists and on the Player). AmiWave keeps track of how far you listened to each
   episode (a green bar under it, *Finished* with a tick at the end) and
   goes on where you left off.

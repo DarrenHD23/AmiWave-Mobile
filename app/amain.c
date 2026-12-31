@@ -194,6 +194,7 @@ static void list_load(struct PlList *l, const char *file)
     free(b);
 }
 
+static int disc_genre_i;                 /* the discover chart: in genres[] */
 static void prefs_save(void)
 {
     char path[1200], buf[2048];
@@ -205,10 +206,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "epold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "genre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -248,6 +249,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "cur")) app.cur = atoi(v);
             else if (!strcmp(p, "keepon")) app.keep_on = atoi(v);
             else if (!strcmp(p, "epold")) app.ep_old = atoi(v);
+            else if (!strcmp(p, "genre")) disc_genre_i = atoi(v);
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
@@ -1007,12 +1009,77 @@ static char pod_show[128], pod_feed[512]; /* the show whose episodes are shown *
 static char pod_res_title[128], pod_err[128], pod_res_art[512], pod_art[512];
 static SDL_Thread *pod_th;
 static volatile int pod_done;
-static int pod_job;                      /* 1 search, 2 episodes */
+static int pod_job;                      /* 1 search, 2 episodes, 3 discover */
+
+/* ---- discover: with no search, under your podcasts: suggestions (from your
+   last podcast searches) and Apple's chart of the top shows ---- */
+#define DISC_MAX 64
+static struct Podcast dsc[DISC_MAX], disc_res[DISC_MAX];
+static char disc_sub[DISC_MAX][96], disc_res_sub[DISC_MAX][96];
+static int ndisc, disc_res_n, dvis[DISC_MAX], ndvis;
+static unsigned long disc_at;            /* when it came (ms); 0 never */
+static char disc_cc[4] = "us";
+static const struct { const char *name; int id; } genres[] = {
+    { "All", 0 }, { "Arts", 1301 }, { "Business", 1321 }, { "Comedy", 1303 }, { "Education", 1304 },
+    { "Fiction", 1483 }, { "Health & Fitness", 1512 }, { "History", 1487 }, { "Kids & Family", 1305 },
+    { "Leisure", 1502 }, { "Music", 1310 }, { "News", 1489 }, { "Religion & Spirituality", 1314 },
+    { "Science", 1533 }, { "Society & Culture", 1324 }, { "Sports", 1545 }, { "Technology", 1318 },
+    { "True Crime", 1488 }, { "TV & Film", 1309 } };
+#define NGENRES ((int)(sizeof(genres) / sizeof(genres[0])))
+static char disc_terms[3][128];
+
+static int disc_has(const struct Podcast *a, int n, const char *feed)
+{
+    int i;
+    for (i = 0; i < n; i++) if (!strcmp(a[i].feed, feed)) return 1;
+    return 0;
+}
+
+static void disc_job(void)
+{
+    struct Podcast tmp[8];
+    char e[128];
+    int t, i, n = 0, c;
+    for (t = 0; t < 3 && disc_terms[t][0]; t++) {      /* suggested: a few for each of your searches */
+        int m = podcast_search(disc_terms[t], tmp, 8, e, sizeof(e)), took = 0;
+        for (i = 0; i < m && took < 4 && n < DISC_MAX; i++) {
+            if (disc_has(disc_res, n, tmp[i].feed)) continue;
+            disc_res[n] = tmp[i];
+            snprintf(disc_res_sub[n], sizeof(disc_res_sub[0]), "Suggested: you looked for %s", disc_terms[t]);
+            n++; took++;
+        }
+    }
+    {
+        static struct Podcast top[50];
+        int m = podcast_top(genres[disc_genre_i].id, disc_cc, top, 50, pod_err, sizeof(pod_err));
+        for (i = 0, c = 0; i < m && n < DISC_MAX; i++) {
+            c++;
+            if (disc_has(disc_res, n, top[i].feed)) continue;
+            disc_res[n] = top[i];
+            snprintf(disc_res_sub[n], sizeof(disc_res_sub[0]), "#%d in %s%s", c,
+                     disc_genre_i ? genres[disc_genre_i].name : "Top podcasts", top[i].author[0] ? " \xb7 " : "");
+            if (top[i].author[0]) {
+                long l = (long)strlen(disc_res_sub[n]);
+                aw_strlcpy(disc_res_sub[n] + l, top[i].author, (long)sizeof(disc_res_sub[0]) - l);
+            }
+            n++;
+        }
+    }
+    disc_res_n = n;
+}
+
+/* the ones shown: not already yours */
+static void disc_rebuild(void)
+{
+    int i;
+    for (i = ndvis = 0; i < ndisc; i++) if (pl_find(&pods, dsc[i].feed) < 0) dvis[ndvis++] = i;
+}
 
 static int pod_thread(void *ud)
 {
     (void)ud;
-    if (pod_job == 1) pod_res_n = podcast_search(pod_what, pod_res, PODCAST_MAX, pod_err, sizeof(pod_err));
+    if (pod_job == 3) disc_job();
+    else if (pod_job == 1) pod_res_n = podcast_search(pod_what, pod_res, PODCAST_MAX, pod_err, sizeof(pod_err));
     else pod_eres_n = podcast_episodes(pod_feed, pod_eres, EPISODE_MAX, pod_res_title, sizeof(pod_res_title),
                                        pod_res_art, sizeof(pod_res_art), pod_err, sizeof(pod_err));
     pod_done = 1;
@@ -1028,6 +1095,37 @@ static void pod_search(const char *what)
     pod_job = 1;
     pod_done = 0;
     npod_shows = 0;
+    pod_th = SDL_CreateThread(pod_thread, "AmiWave podcasts", NULL);
+}
+
+/* discover again (with no search shown): when it's an hour old, or asked */
+static void disc_fetch(int force)
+{
+    int t, n = 0;
+    if (force) disc_at = 0;         /* (if busy now: as soon as it's free) */
+    if (disc_genre_i < 0 || disc_genre_i >= NGENRES) disc_genre_i = 0;
+    if (pod_th || pod_what[0]) return;
+    if (!force && disc_at && SDL_GetTicks() - disc_at < 3600000UL) return;
+    for (t = 0; t < NRECENT && n < 3; t++) if (recent[2][t][0]) aw_strlcpy(disc_terms[n++], recent[2][t], sizeof(disc_terms[0]));
+    for (; n < 3; n++) disc_terms[n][0] = 0;
+    {
+        SDL_Locale *lc = SDL_GetPreferredLocales();     /* the phone's country, for the chart */
+        if (lc) {
+            int i;
+            for (i = 0; lc[i].language; i++)
+                if (lc[i].country && strlen(lc[i].country) == 2) {
+                    disc_cc[0] = (char)tolower((unsigned char)lc[i].country[0]);
+                    disc_cc[1] = (char)tolower((unsigned char)lc[i].country[1]);
+                    disc_cc[2] = 0;
+                    break;
+                }
+            SDL_free(lc);
+        }
+    }
+    disc_at = SDL_GetTicks() | 1;
+    snprintf(pod_msg, sizeof(pod_msg), "Finding podcasts...");
+    pod_job = 3;
+    pod_done = 0;
     pod_th = SDL_CreateThread(pod_thread, "AmiWave podcasts", NULL);
 }
 
@@ -1053,7 +1151,15 @@ static void pod_poll(void)
     if (!pod_th || !pod_done) return;
     SDL_WaitThread(pod_th, NULL);
     pod_th = NULL;
-    if (pod_job == 1) {
+    if (pod_job == 3) {
+        if (disc_res_n) {
+            ndisc = disc_res_n;
+            memcpy(dsc, disc_res, sizeof(dsc[0]) * (size_t)ndisc);
+            memcpy(disc_sub, disc_res_sub, sizeof(disc_sub[0]) * (size_t)ndisc);
+            pod_msg[0] = 0;
+        } else { aw_strlcpy(pod_msg, pod_err, sizeof(pod_msg)); disc_at = 0; }
+        disc_rebuild();
+    } else if (pod_job == 1) {
         npod_shows = pod_res_n;
         memcpy(pod_shows, pod_res, sizeof(pod_shows[0]) * (size_t)pod_res_n);
         if (npod_shows) snprintf(pod_msg, sizeof(pod_msg), "%d podcasts for %s", npod_shows, pod_what);
@@ -1077,6 +1183,7 @@ static void pod_star(const char *feed, const char *name)
     if (k >= 0) { pl_remove(&pods, k); set_note("Removed from your podcasts"); }
     else { pl_add(&pods, feed, name); set_note("Added to your podcasts"); }
     list_save(&pods, "podcasts.m3u");
+    disc_rebuild();
 }
 
 /* any row's star: a song, a station or an episode into the favourites */
@@ -2389,7 +2496,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -2415,7 +2522,7 @@ static const struct Hit *hit_at(int x, int y)
 
 /* ---- sheets: a panel that slides up with a list of choices --------------------- */
 
-enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO };
+enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO, SH_GENRE };
 static int sheet, sheet_arg;
 struct SheetItem { char label[96]; int act; int check; };
 static struct SheetItem sitems[72];
@@ -2423,7 +2530,7 @@ static int nsitems;
 static char sheet_title[160];
 enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
        A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL, A_PL_DELMENU, A_PICK, A_TO_CUR, A_TO_NEW,
-       A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
+       A_GENRE0 = 1000, A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
 
 static void sadd(const char *label, int act, int check)
 {
@@ -2439,13 +2546,13 @@ static int pod_listing_starred(void) { return !pod_what[0]; }
 static int list_count(void)
 {
     if (LIBT) return lib.n;
-    if (mtab == 3) return pod_view ? npod_eps : pod_listing_starred() ? pods.n : npod_shows;
+    if (mtab == 3) return pod_view ? npod_eps : pod_listing_starred() ? pods.n + ndvis : npod_shows;
     return mtab == 0 ? pl.n : mtab == 1 ? nstations : favs.n;
 }
 static const char *row_loc(int k)
 {
     if (LIBT) return lib.it[k].loc;
-    if (mtab == 3) return pod_view ? pod_eps[k].url : pod_listing_starred() ? pods.it[k].loc : pod_shows[k].feed;
+    if (mtab == 3) return pod_view ? pod_eps[k].url : pod_listing_starred() ? (k < pods.n ? pods.it[k].loc : dsc[dvis[k - pods.n]].feed) : pod_shows[k].feed;
     return mtab == 0 ? pl.it[k].loc : mtab == 1 ? stations[k].url : favs.it[k].loc;
 }
 static const char *row_name(int k)
@@ -2453,7 +2560,7 @@ static const char *row_name(int k)
     if (LIBT) return lib.it[k].name[0] ? lib.it[k].name : aw_display_name(lib.it[k].loc);
     if (mtab == 3) {
         static char t[AW_STR];
-        if (!pod_view) return pod_listing_starred() ? pods.it[k].name : pod_shows[k].name;
+        if (!pod_view) return pod_listing_starred() ? (k < pods.n ? pods.it[k].name : dsc[dvis[k - pods.n]].name) : pod_shows[k].name;
         snprintf(t, sizeof(t), "%s - %s", pod_show, pod_eps[k].title);     /* "Show - Episode" */
         return t;
     }
@@ -2477,6 +2584,10 @@ static void sheet_open(int kind, int arg)
             if (dl_local(row_loc(arg))) sadd("Delete the download", A_DL_DEL, -1);
             else if (dl_queued(row_loc(arg)) < 0 && (!pod_eps[arg].not_mp3 || aac_available())) sadd("Download (to listen offline, and skip around)", A_DL, -1);
         } else if (pl_find(&dls, row_loc(arg)) >= 0) sadd("Delete the download", A_DL_DEL, -1);
+    } else if (kind == SH_GENRE) {
+        int i;
+        aw_strlcpy(sheet_title, "Top podcasts in", sizeof(sheet_title));
+        for (i = 0; i < NGENRES; i++) sadd(i ? genres[i].name : "All the podcasts", A_GENRE0 + i, i == disc_genre_i);
     } else if (kind == SH_SKIN) {
         int i;
         aw_strlcpy(sheet_title, "Winamp skin", sizeof(sheet_title));
@@ -2576,6 +2687,12 @@ static void sheet_act(int act)
     case A_TO_CUR: addto_current(); break;
     case A_TO_NEW: text_entry(TE_NEWPL, "Name the new playlist"); break;
     default:
+        if (act >= A_GENRE0 && act < A_GENRE0 + NGENRES) {     /* another chart */
+            disc_genre_i = act - A_GENRE0;
+            prefs_save();
+            scroll[MS(3)] = 0;
+            disc_fetch(1);
+        } else
         if (act >= A_TO_PL0 && act < A_TO_PL0 + npls) addto_saved(pls[act - A_TO_PL0]);
         else if (act >= A_PLLOAD0 && act < A_PLLOAD0 + npls) playlist_load(pls[act - A_PLLOAD0]);
         else if (act >= A_PLDEL0 && act < A_PLDEL0 + npls) playlist_delete(pls[act - A_PLDEL0]);
@@ -3450,6 +3567,7 @@ static void list_play(int k)
     if (k < 0 || k >= list_count()) return;
     if (mtab == 3 && !pod_view) {
         if (!pod_listing_starred() && k < npod_shows) aw_strlcpy(pod_art, pod_shows[k].art, sizeof(pod_art));
+        else if (pod_listing_starred() && k >= pods.n) aw_strlcpy(pod_art, dsc[dvis[k - pods.n]].art, sizeof(pod_art));
         else pod_art[0] = 0;
         pod_open(row_loc(k), row_name(k));
         return;
@@ -3659,9 +3777,21 @@ static void draw_music(void)
         } else hit_add(pad, y, sx1, y + DP(44), H_SEARCH, 0, 0);
         y += DP(52);
         if (mtab == 1 && (radio_th || !nstations)) msg = radio_msg;
-        if (pods_mode) {
+        if (pods_mode && !pod_what[0]) {    /* discover: which chart; how it's going */
+            char g[80];
+            disc_fetch(0);
+            snprintf(g, sizeof(g), "%s", genres[disc_genre_i].name);
+            icon(IC_STAR, pad + DP(10), y + DP(10), DP(15), RGB(0xFF, 0xD1, 0x66));
+            text(pad + DP(24), y + DP(1), "Top podcasts:", 1, 13, C_DIM, 0);
+            text(pad + DP(30) + textw("Top podcasts:", 1, 13), y + DP(1), g, 1, 13, C_ACC, 0);
+            icon(IC_CHEV, pad + DP(42) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(10), DP(11), C_ACC);
+            hit_add(pad, y - DP(6), pad + DP(70) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(26), H_GENRE, 0, 0);
+            if (pod_th || (!ndisc && pod_msg[0])) text(W - pad - textw(pod_th ? "Finding..." : "Tap to try again", 0, 13), y + DP(1),
+                                                       pod_th ? "Finding..." : "Tap to try again", 0, 13, C_DIM, 0);
+            if (!pod_th && !ndisc && pod_msg[0]) hit_add(W / 2, y - DP(6), W, y + DP(26), H_DISCRETRY, 0, 0);
+            y += DP(30);
+        } else if (pods_mode) {
             if (pod_th || (pod_what[0] && !npod_shows)) msg = pod_msg;
-            else if (!pod_what[0] && pods.n) msg = "Your podcasts";
             else if (pod_what[0]) msg = pod_msg;
         }
     }
@@ -3753,7 +3883,7 @@ static void draw_music(void)
                 if (stations[k].bitrate) sprintf(sub, "MP3 %d kbps%s%s", stations[k].bitrate, stations[k].country[0] ? " \xb7 " : "", stations[k].country);
                 else aw_strlcpy(sub, stations[k].country, sizeof(sub));
             } else if (pods_mode && !pod_view) {
-                aw_strlcpy(sub, pod_listing_starred() ? "Your podcast" : pod_shows[k].author, sizeof(sub));
+                aw_strlcpy(sub, !pod_listing_starred() ? pod_shows[k].author : k < pods.n ? "Your podcast" : disc_sub[dvis[k - pods.n]], sizeof(sub));
             } else if (pods_mode && (dl_local(pod_eps[k].url) || dl_queued(pod_eps[k].url) >= 0)) {
                 int q = dl_queued(pod_eps[k].url);
                 if (q == 0) snprintf(sub, sizeof(sub), "Downloading %d%%", dl_pct);
@@ -4122,6 +4252,8 @@ static void tap(const struct Hit *h, int x, int y)
     case H_ARTTOG: app.show_art = !app.show_art; break;
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
+    case H_GENRE: sheet_open(SH_GENRE, 0); break;
+    case H_DISCRETRY: disc_fetch(1); break;
     case H_DLEP:
         if (h->arg < npod_eps) {
             char n[AW_STR];
@@ -4477,6 +4609,27 @@ int main(int argc, char **argv)
     if (getenv("AW_SCREEN")) screen = atoi(getenv("AW_SCREEN")) % NSCR;      /* (previews) */
     if (getenv("AW_TAB")) { mtab = atoi(getenv("AW_TAB")) % 4; if (mtab == 1) radio_search(""); }
     if (getenv("AW_POD")) pod_search(getenv("AW_POD"));          /* (previews) */
+#ifdef AW_FAKE_MOBILE
+    if (getenv("AW_DISCTEST")) {    /* (a check of Apple's chart: printed, then out) */
+        static struct Podcast t[50];
+        char e[128] = "";
+        int n = podcast_top(atoi(getenv("AW_DISCTEST")), "us", t, 25, e, sizeof(e)), i;
+        printf("chart: %d %s\n", n, e);
+        for (i = 0; i < n; i++) printf("%2d %-40s | %-24s | %s | %s\n", i + 1, t[i].name, t[i].author, t[i].genre, t[i].feed);
+        exit(n ? 0 : 1);
+    }
+    if (getenv("AW_FAKEDISC")) {
+        static const char *const nm[] = { "The Daily", "Crime Junkie", "The Joe Rogan Experience", "Huberman Lab", "StarTalk Radio", "Hard Fork" };
+        int i;
+        for (i = 0; i < 6; i++) {
+            aw_strlcpy(dsc[i].name, nm[i], sizeof(dsc[0].name));
+            snprintf(dsc[i].feed, sizeof(dsc[0].feed), "https://example.com/%d.xml", i);
+            if (i < 2) snprintf(disc_sub[i], sizeof(disc_sub[0]), "Suggested: you looked for space");
+            else snprintf(disc_sub[i], sizeof(disc_sub[0]), "#%d in Top podcasts \xb7 Somebody", i - 1);
+        }
+        ndisc = 6; disc_at = 1; disc_rebuild();
+    }
+#endif
 #ifdef AW_FAKE_MOBILE
     if (getenv("AW_FAKEEPS")) {     /* (previews: the playlist as a show's episodes) */
         for (nctx = 0; nctx < pl.n && nctx < EPISODE_MAX; nctx++) {

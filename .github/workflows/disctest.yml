@@ -1,0 +1,22 @@
+name: podcast directory test
+
+# Fetches Apple's top-podcasts chart through AmiWave's own code (the Linux
+# preview, AW_DISCTEST=genre) and prints what came back. Run by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  disctest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev libcurl4-openssl-dev xvfb
+      - name: Build the preview
+        run: make -j4
+      - name: Charts
+        run: |
+          for g in 0 1533 1318; do
+            echo "=== genre $g"
+            AW_DISCTEST=$g AW_CAINFO=/etc/ssl/certs/ca-certificates.crt SDL_AUDIODRIVER=dummy xvfb-run -a ./amiwave-preview | head -30
+          done
