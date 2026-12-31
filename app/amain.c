@@ -2391,6 +2391,10 @@ static void set_colours(void)
         C_HI = 0x000000;
         C_CUR = mixc(C_ACC, 0x000000, 60);
     }
+    {   /* the ink on the accent: white on a dark accent (Ocean's blue in dark mode), else dark */
+        int lf = (int)((C_ACCF >> 16 & 255) * 3 + (C_ACCF >> 8 & 255) * 6 + (C_ACCF & 255)) / 10;
+        C_ONACC = lf < 120 ? RGB(0xF6, 0xF4, 0xFF) : RGB(0x14, 0x08, 0x10);
+    }
 }
 
 /* ---- fonts and text ------------------------------------------------------- */
