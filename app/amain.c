@@ -3358,18 +3358,20 @@ static void draw_music(void)
         sel_bar(&y, nm);
     } else if (mtab == 0) {        /* the playlist: its name, and save / load / new */
         static const char *const acts[3] = { "Save", "Load", "New" };
-        int bx = W - pad, k2;
-        char nm[96];
-        snprintf(nm, sizeof(nm), "%s \xb7 %d songs", app.plname[0] ? app.plname : "Not saved", pl.n);
-        for (k2 = 2; k2 >= 0; k2--) {
-            int bw = textw(acts[k2], 1, 14) + DP(28);
-            button_box(bx - bw, y, bx, y + DP(40), DP(20), C_SURF2, C_ACC, 46);
-            text_c(bx - bw, bx, y + DP(20), acts[k2], 1, 14, app.metal ? METAL_INK : C_TEXT);
-            hit_add(bx - bw, y - DP(4), bx, y + DP(44), H_PLACT, k2, 0);
-            bx -= bw + DP(8);
+        int k2, gap = DP(10), bw = (W - 2 * pad - 2 * gap) / 3;
+        char nm[160];
+        for (k2 = 0; k2 < 3; k2++) {    /* three buttons across, the loaded playlist under them */
+            int bx0 = pad + k2 * (bw + gap);
+            button_box(bx0, y, bx0 + bw, y + DP(40), DP(20), C_SURF2, C_ACC, 46);
+            text_c(bx0, bx0 + bw, y + DP(20), acts[k2], 1, 14, app.metal ? METAL_INK : C_TEXT);
+            hit_add(bx0, y - DP(4), bx0 + bw, y + DP(44), H_PLACT, k2, 0);
         }
-        text(pad + DP(4), y + DP(10), nm, 1, 15, C_TEXT, bx - pad - DP(10));
-        y += DP(52);
+        y += DP(50);
+        icon(IC_LIST, pad + DP(12), y + DP(10), DP(16), C_ACC);
+        text(pad + DP(28), y + DP(1), "Currently loaded:", 1, 13, C_DIM, 0);
+        snprintf(nm, sizeof(nm), "%s \xb7 %d %s", app.plname[0] ? app.plname : "Not saved yet", pl.n, pl.n == 1 ? "item" : "items");
+        text(pad + DP(34) + textw("Currently loaded:", 1, 13), y + DP(1), nm, 1, 13, C_TEXT, W - 2 * pad - DP(40) - textw("Currently loaded:", 1, 13));
+        y += DP(32);
     } else {
         box(pad, y, W - pad, y + DP(48), DP(14), C_SURF, 255);
         for (i = 0; i < 4; i++) {
