@@ -20,3 +20,9 @@ jobs:
             echo "=== genre $g"
             AW_DISCTEST=$g AW_CAINFO=/etc/ssl/certs/ca-certificates.crt SDL_AUDIODRIVER=dummy xvfb-run -a ./amiwave-preview | head -30
           done
+      - name: Stations
+        run: |
+          for g in "jazz" "classic rock" "@CA"; do
+            echo "=== $g"
+            AW_RADIOTEST="$g" AW_CAINFO=/etc/ssl/certs/ca-certificates.crt SDL_AUDIODRIVER=dummy xvfb-run -a ./amiwave-preview | head -22
+          done

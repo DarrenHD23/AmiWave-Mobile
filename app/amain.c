@@ -69,7 +69,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list;
+    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list, radio_list, rgenre;
     char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
@@ -209,10 +209,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "podlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "radiolist=%d\nrgenre=%d\npodlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.radio_list, app.rgenre, app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -255,6 +255,8 @@ static void prefs_load(void)
             else if (!strcmp(p, "genre")) disc_genre_i = atoi(v);
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
             else if (!strcmp(p, "podlist")) app.pod_list = atoi(v);
+            else if (!strcmp(p, "radiolist")) app.radio_list = atoi(v);
+            else if (!strcmp(p, "rgenre")) app.rgenre = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
             else if (!strcmp(p, "wbest")) app.wbest = atoi(v);
@@ -957,10 +959,25 @@ static volatile int radio_done;
 static struct Station radio_res[RADIO_MAX];
 static int radio_n;
 static char radio_err[128];
+/* the station kinds: a tag in the directory ("" all of them; "@" the
+   phone's own country) */
+static const struct { const char *name, *tag; } rgenres[] = {
+    { "All", "" }, { "Near me", "@" }, { "Pop", "pop" }, { "Rock", "rock" }, { "Classic rock", "classic rock" },
+    { "80s", "80s" }, { "90s", "90s" }, { "Oldies", "oldies" }, { "Dance", "dance" }, { "Electronic", "electronic" },
+    { "Hip hop", "hip hop" }, { "Jazz", "jazz" }, { "Classical", "classical" }, { "Country", "country" },
+    { "Chillout", "chillout" }, { "Metal", "metal" }, { "News", "news" }, { "Talk", "talk" }, { "Sports", "sports" },
+    { "Christian", "christian" } };
+#define NRGENRES ((int)(sizeof(rgenres) / sizeof(rgenres[0])))
+static char radio_cc[4];
 static int radio_thread(void *ud)
 {
+    int g = app.rgenre >= 0 && app.rgenre < NRGENRES ? app.rgenre : 0;
+    char cc[4];
     (void)ud;
-    radio_n = radio_fetch(radio_what, radio_res, RADIO_MAX, radio_err, sizeof(radio_err));
+    aw_strlcpy(cc, radio_cc, sizeof(cc));
+    if (cc[0] >= 'a') { cc[0] = (char)(cc[0] - 32); cc[1] = (char)(cc[1] - 32); }
+    radio_n = radio_fetch(radio_what, rgenres[g].tag[0] == '@' ? NULL : rgenres[g].tag,
+                          rgenres[g].tag[0] == '@' && cc[0] ? cc : NULL, radio_res, RADIO_MAX, radio_err, sizeof(radio_err));
     radio_done = 1;
     return 0;
 }
@@ -969,7 +986,17 @@ static void radio_search(const char *what)
 {
     if (radio_th) return;
     aw_strlcpy(radio_what, what ? what : "", sizeof(radio_what));
-    snprintf(radio_msg, sizeof(radio_msg), what && *what ? "Searching for %s..." : "Fetching the top stations...", what);
+    if (!radio_cc[0]) {     /* the phone's country, for "Near me" */
+        SDL_Locale *lc = SDL_GetPreferredLocales();
+        if (lc) {
+            int i;
+            for (i = 0; lc[i].language; i++)
+                if (lc[i].country && strlen(lc[i].country) == 2) { aw_strlcpy(radio_cc, lc[i].country, sizeof(radio_cc)); break; }
+            SDL_free(lc);
+        }
+        if (!radio_cc[0]) aw_strlcpy(radio_cc, "US", sizeof(radio_cc));
+    }
+    snprintf(radio_msg, sizeof(radio_msg), what && *what ? "Searching for %s..." : "Fetching the stations...", what);
     radio_done = 0;
     radio_th = SDL_CreateThread(radio_thread, "AmiWave radio", NULL);
 }
@@ -983,7 +1010,8 @@ static void radio_poll(void)
         radio_th = NULL;
         nstations = radio_n;
         memcpy(stations, radio_res, sizeof(stations[0]) * (size_t)radio_n);
-        if (nstations) snprintf(radio_msg, sizeof(radio_msg), "%d stations%s%s", nstations, radio_what[0] ? " for " : "", radio_what);
+        if (nstations && radio_what[0]) snprintf(radio_msg, sizeof(radio_msg), "%d stations for %s", nstations, radio_what);
+        else if (nstations) snprintf(radio_msg, sizeof(radio_msg), "%d stations", nstations);
         else aw_strlcpy(radio_msg, radio_err, sizeof(radio_msg));
         radio_list_new();
     }
@@ -2651,7 +2679,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -2677,7 +2705,7 @@ static const struct Hit *hit_at(int x, int y)
 
 /* ---- sheets: a panel that slides up with a list of choices --------------------- */
 
-enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO, SH_GENRE };
+enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO, SH_GENRE, SH_RGENRE };
 static int sheet, sheet_arg;
 struct SheetItem { char label[96]; int act; int check; };
 static struct SheetItem sitems[72];
@@ -2685,7 +2713,7 @@ static int nsitems;
 static char sheet_title[160];
 enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
        A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL, A_PL_DELMENU, A_PICK, A_TO_CUR, A_TO_NEW,
-       A_GENRE0 = 1000, A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
+       A_GENRE0 = 1000, A_RGENRE0 = 1100, A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
 
 static void sadd(const char *label, int act, int check)
 {
@@ -2725,6 +2753,7 @@ static const char *row_name(int k)
 /* a show row's cover address (or NULL) */
 static const char *row_art(int k)
 {
+    if (mtab == 1 && k >= 0 && k < nstations) return stations[k].favicon;
     if (mtab != 3 || pod_view || k < 0 || k >= list_count()) return NULL;
     if (!pod_listing_starred()) return pod_shows[k].art;
     if (k >= pods.n) return dsc[dvis[k - pods.n]].art;
@@ -2748,6 +2777,15 @@ static void sheet_open(int kind, int arg)
             if (dl_local(row_loc(arg))) sadd("Delete the download", A_DL_DEL, -1);
             else if (dl_queued(row_loc(arg)) < 0 && (!pod_eps[arg].not_mp3 || aac_available())) sadd("Download (to listen offline, and skip around)", A_DL, -1);
         } else if (pl_find(&dls, row_loc(arg)) >= 0) sadd("Delete the download", A_DL_DEL, -1);
+    } else if (kind == SH_RGENRE) {
+        int i;
+        aw_strlcpy(sheet_title, "Stations", sizeof(sheet_title));
+        for (i = 0; i < NRGENRES; i++) {
+            char t[64];
+            if (rgenres[i].tag[0] == '@') snprintf(t, sizeof(t), "Near me (%s)", radio_cc[0] ? radio_cc : "your country");
+            else aw_strlcpy(t, i ? rgenres[i].name : "All the stations (the most played)", sizeof(t));
+            sadd(t, A_RGENRE0 + i, i == app.rgenre);
+        }
     } else if (kind == SH_GENRE) {
         int i;
         aw_strlcpy(sheet_title, "Top podcasts in", sizeof(sheet_title));
@@ -2851,6 +2889,13 @@ static void sheet_act(int act)
     case A_TO_CUR: addto_current(); break;
     case A_TO_NEW: text_entry(TE_NEWPL, "Name the new playlist"); break;
     default:
+        if (act >= A_RGENRE0 && act < A_RGENRE0 + NRGENRES) {  /* another kind of station */
+            app.rgenre = act - A_RGENRE0;
+            prefs_save();
+            scroll[MS(1)] = 0;
+            sel_end();
+            radio_search(radio_what);
+        } else
         if (act >= A_GENRE0 && act < A_GENRE0 + NGENRES) {     /* another chart */
             disc_genre_i = act - A_GENRE0;
             prefs_save();
@@ -3820,7 +3865,9 @@ static int draw_show_tiles(int pad, int ly0, int ly1, int sc, int n)
             l[0] = row_name(k)[0]; l[1] = 0;
             text_c(x, x + tw, y + tw / 2, l, 1, 30, 0xFFFFFF);
         }
-        if (pod_listing_starred() && k >= pods.n) {       /* where it came from */
+        if (mtab == 1) {        /* a station: its quality */
+            if (stations[k].bitrate) { snprintf(b, sizeof(b), "%dk", stations[k].bitrate); badge = b; }
+        } else if (pod_listing_starred() && k >= pods.n) {       /* where it came from */
             const char *ds = disc_sub[dvis[k - pods.n]];
             if (ds[0] == '#') { int q = 0; while (ds[q] && ds[q] != ' ' && q < 15) { b[q] = ds[q]; q++; } b[q] = 0; badge = b; }
             else badge = "For you";
@@ -3843,9 +3890,9 @@ static int draw_show_tiles(int pad, int ly0, int ly1, int sc, int n)
 /* the tiles / list switch: two small buttons ending at x1 */
 static int view_switch(int x1, int y)
 {
-    int bw = DP(34), i;
-    for (i = 1; i >= 0; i--) {      /* 0 tiles, 1 list */
-        int bx1 = x1 - (1 - i) * (bw + DP(4)), bx0 = bx1 - bw, on = app.pod_list == i, cx = (bx0 + bx1) / 2, cy = y + DP(11);
+    int bw = DP(34), i, cur = mtab == 1 ? app.radio_list : app.pod_list;
+    for (i = 1; i >= 0; i--) {      /* 0 tiles, 1 list (the podcasts' or the stations') */
+        int bx1 = x1 - (1 - i) * (bw + DP(4)), bx0 = bx1 - bw, on = cur == i, cx = (bx0 + bx1) / 2, cy = y + DP(11);
         rgb_t c = on ? C_ONACC : C_DIM;
         box(bx0, y - DP(4), bx1, y + DP(26), DP(8), on ? C_ACC : C_SURF2, on ? 230 : 120);
         if (i == 0) {
@@ -4015,7 +4062,21 @@ static void draw_music(void)
             hit_add(pad, y, sx1 - DP(44), y + DP(44), H_SEARCH, 0, 0);
         } else hit_add(pad, y, sx1, y + DP(44), H_SEARCH, 0, 0);
         y += DP(52);
-        if (mtab == 1 && (radio_th || !nstations)) msg = radio_msg;
+        if (mtab == 1) {        /* which stations; how it's going; tiles or list */
+            int g = app.rgenre >= 0 && app.rgenre < NRGENRES ? app.rgenre : 0, vx;
+            char gn[64];
+            if (rgenres[g].tag[0] == '@') snprintf(gn, sizeof(gn), "Near me (%s)", radio_cc);
+            else aw_strlcpy(gn, rgenres[g].name, sizeof(gn));
+            icon(IC_RADIO, pad + DP(10), y + DP(10), DP(15), C_ACC);
+            text(pad + DP(24), y + DP(1), "Stations:", 1, 13, C_DIM, 0);
+            text(pad + DP(30) + textw("Stations:", 1, 13), y + DP(1), gn, 1, 13, C_ACC, 0);
+            icon(IC_CHEV, pad + DP(42) + textw("Stations:", 1, 13) + textw(gn, 1, 13), y + DP(10), DP(11), C_ACC);
+            hit_add(pad, y - DP(6), pad + DP(70) + textw("Stations:", 1, 13) + textw(gn, 1, 13), y + DP(26), H_RGENRE, 0, 0);
+            vx = W - pad - view_switch(W - pad, y) - DP(10);
+            if (radio_th) text(vx - textw("Finding...", 0, 13), y + DP(1), "Finding...", 0, 13, C_DIM, 0);
+            y += DP(30);
+            if (!radio_th && !nstations) msg = radio_msg;
+        }
         if (pods_mode && !pod_what[0]) {    /* discover: which chart; how it's going */
             char g[80];
             disc_fetch(0);
@@ -4058,7 +4119,7 @@ static void draw_music(void)
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         int grip = mtab == 0 && !filter[0] && !picking && pl.n > 1, mv = grip && mv_on, kk;
-        int showtiles = pods_mode && !pod_view && !app.pod_list && !picking, tiles_h = 0;
+        int showtiles = ((pods_mode && !pod_view && !app.pod_list) || (mtab == 1 && !app.radio_list)) && !picking, tiles_h = 0;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
         if (mv) {   /* dragging a row: where it would go; the list scrolls at the edges */
             if (mv_fy < ly0 + DP(50) && scroll[idx] > 0) scroll[idx] -= DP(9);
@@ -4514,7 +4575,12 @@ static void tap(const struct Hit *h, int x, int y)
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
     case H_GENRE: sheet_open(SH_GENRE, 0); break;
-    case H_PODVIEW: if (app.pod_list != h->arg) { app.pod_list = h->arg; scroll[MS(3)] = 0; prefs_save(); } break;
+    case H_PODVIEW: {
+        int *v = mtab == 1 ? &app.radio_list : &app.pod_list;
+        if (*v != h->arg) { *v = h->arg; scroll[mtab == 1 ? MS(1) : MS(3)] = 0; prefs_save(); }
+        break;
+    }
+    case H_RGENRE: sheet_open(SH_RGENRE, 0); break;
     case H_SPSTAR: {    /* a star in the player's list: the favourites */
         int src = h->arg / 10000, i = h->arg % 10000;
         char u[1024], n[AW_STR];
@@ -4888,6 +4954,27 @@ int main(int argc, char **argv)
         printf("chart: %d %s\n", n, e);
         for (i = 0; i < n; i++) printf("%2d %-40s | %-24s | %s | %s\n", i + 1, t[i].name, t[i].author, t[i].genre, t[i].feed);
         exit(n ? 0 : 1);
+    }
+    if (getenv("AW_RADIOTEST")) {   /* (a check of the station directory: printed, then out) */
+        static struct Station t[RADIO_MAX];
+        char e[128] = "";
+        const char *tg = getenv("AW_RADIOTEST");
+        int n = radio_fetch("", tg[0] == '@' ? NULL : tg, tg[0] == '@' ? tg + 1 : NULL, t, 20, e, sizeof(e)), i;
+        printf("stations: %d %s\n", n, e);
+        for (i = 0; i < n; i++) printf("%2d %-34s %3dk %s | %s\n", i + 1, t[i].name, t[i].bitrate, t[i].country, t[i].favicon);
+        exit(n ? 0 : 1);
+    }
+    if (getenv("AW_FAKERADIO")) {
+        static const char *const nm[] = { "BBC Radio 1", "Classic Rock 109", "Jazz FM", "181.fm The Eagle", "KEXP 90.3", "Radio Paradise" };
+        int i;
+        for (i = 0; i < 6; i++) {
+            aw_strlcpy(stations[i].name, nm[i], sizeof(stations[0].name));
+            snprintf(stations[i].url, sizeof(stations[0].url), "https://example.com/s%d.mp3", i);
+            if (i < 4) snprintf(stations[i].favicon, sizeof(stations[0].favicon), "https://example.com/art%d.jpg", i);
+            stations[i].bitrate = 128 + 64 * (i % 2);
+            aw_strlcpy(stations[i].country, "GB", sizeof(stations[0].country));
+        }
+        nstations = 6; aw_strlcpy(radio_cc, "CA", sizeof(radio_cc));
     }
     if (getenv("AW_FAKEDISC")) {
         static const char *const nm[] = { "The Daily", "Crime Junkie", "The Joe Rogan Experience", "Huberman Lab", "StarTalk Radio", "Hard Fork" };

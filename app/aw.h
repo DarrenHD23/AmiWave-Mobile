@@ -115,10 +115,12 @@ int  player_vis(short *out256);
 
 /* ---- radio-browser.info (dradio.c) ------------------------------------- */
 
-struct Station { char name[96]; char url[512]; int bitrate; char country[4]; };
+struct Station { char name[96]; char url[512]; int bitrate; char country[4]; char favicon[384]; };
 #define RADIO_MAX 100
-/* blocking: top stations (what empty) or a search; returns the count */
-int  radio_fetch(const char *what, struct Station *out, int max, char *err, int errlen);
+/* blocking: top stations (what empty) or a search; tag: only stations with
+   that tag ("rock"), cc: only that country ("CA") (either may be NULL);
+   returns the count */
+int  radio_fetch(const char *what, const char *tag, const char *cc, struct Station *out, int max, char *err, int errlen);
 
 /* dpodcast.c: Apple's podcast directory and the shows' RSS feeds (blocking) */
 struct Podcast { char name[128]; char author[96]; char feed[512]; char art[512]; char genre[48]; long id; };

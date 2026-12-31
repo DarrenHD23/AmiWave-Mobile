@@ -46,8 +46,9 @@ static void url_enc(char *dst, const char *s, long dsize)
     dst[o] = 0;
 }
 
-int radio_fetch(const char *what, struct Station *out, int max, char *err, int errlen)
+int radio_fetch(const char *what, const char *tag, const char *cc, struct Station *out, int max, char *err, int errlen)
 {
+    char extra[160] = "";
     static const char *const hosts[] = { "de1.api.radio-browser.info", "fi1.api.radio-browser.info", "nl1.api.radio-browser.info" };
     char url[512], q[256], utf[256];
     char *body = NULL;
@@ -58,11 +59,17 @@ int radio_fetch(const char *what, struct Station *out, int max, char *err, int e
         aw_latin1_to_utf8(utf, what, sizeof(utf));
         url_enc(q, utf, sizeof(q));
     }
+    if (tag && *tag) {
+        char t[96];
+        url_enc(t, tag, sizeof(t));
+        snprintf(extra, sizeof(extra), "&tag=%s", t);
+    }
+    if (cc && *cc) snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "&countrycode=%s", cc);
     for (h = 0; h < 3 && !body; h++) {
         if (what && *what)
-            snprintf(url, sizeof(url), "https://%s/json/stations/search?name=%s&codec=MP3&limit=%d&hidebroken=true&order=clickcount&reverse=true", hosts[h], q, max);
+            snprintf(url, sizeof(url), "https://%s/json/stations/search?name=%s%s&codec=MP3&limit=%d&hidebroken=true&order=clickcount&reverse=true", hosts[h], q, extra, max);
         else
-            snprintf(url, sizeof(url), "https://%s/json/stations/search?codec=MP3&limit=%d&hidebroken=true&order=clickcount&reverse=true", hosts[h], max);
+            snprintf(url, sizeof(url), "https://%s/json/stations/search?codec=MP3%s&limit=%d&hidebroken=true&order=clickcount&reverse=true", hosts[h], extra, max);
         body = aw_http_get(url, &len);
     }
     if (!body) { aw_strlcpy(err, "The station directory didn't answer", errlen); return 0; }
@@ -100,6 +107,7 @@ int radio_fetch(const char *what, struct Station *out, int max, char *err, int e
                     else if (!strcmp(key, "url") && !s.url[0]) aw_strlcpy(s.url, val, sizeof(s.url));
                     else if (!strcmp(key, "codec")) aw_strlcpy(codec, val, sizeof(codec));
                     else if (!strcmp(key, "countrycode")) aw_strlcpy(s.country, val, sizeof(s.country));
+                    else if (!strcmp(key, "favicon")) aw_strlcpy(s.favicon, val, sizeof(s.favicon));
                 } else {
                     if (!strcmp(key, "bitrate")) s.bitrate = atoi(k);
                     while (k < e && *k != ',') k++;
