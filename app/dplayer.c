@@ -334,6 +334,8 @@ static int play_aac(const char *url)
         return -1;
     }
     SDL_LockMutex(lk);
+    aw_strlcpy(st.loc, url, sizeof(st.loc));
+    st.title[0] = st.artist[0] = 0;     /* the list's name shows */
     st.duration_ms = dur;
     st.seekable = dur > 0;
     st.stream = 0;
@@ -430,6 +432,7 @@ static int play_one(const char *url)
         return -1;
     }
     SDL_LockMutex(lk);
+    aw_strlcpy(st.loc, url, sizeof(st.loc));
     aw_strlcpy(st.title, src.title, sizeof(st.title));
     aw_strlcpy(st.artist, src.artist, sizeof(st.artist));
     st.duration_ms = src.seekable ? src.mi.duration_ms : 0;
@@ -485,6 +488,11 @@ static int play_one(const char *url)
                 memmove(in, ms.next_frame, (size_t)remain);
             } else remain = 0;
             got = dsrc_read(&src, in + remain, INBUF - remain, &abort_flag);
+            while (!started && remain == 0 && got > 0 && got < 16) {     /* enough to tell what it is */
+                long more = dsrc_read(&src, in + got, INBUF - got, &abort_flag);
+                if (more <= 0) break;
+                got += more;
+            }
             if (got == -2) { result = 0; break; }
             if (got < 0) {
                 if (started) { set_state(PS_ERROR, src.error[0] ? src.error : "The stream broke off"); result = -1; }
@@ -603,6 +611,13 @@ static int thread_main(void *ud)
         aw_strlcpy(url, cmd_url, sizeof(url));
         SDL_UnlockMutex(lk);
         if (c == C_QUIT) break;
+        SDL_LockMutex(lk);
+        st.title[0] = st.artist[0] = 0;
+        st.loc[0] = 0;
+        st.duration_ms = 0;
+        st.seekable = 0;
+        st.seq++;
+        SDL_UnlockMutex(lk);
         if (c == C_STOP) {
             if (dev) aq_clear();
             set_state(PS_STOPPED, NULL);

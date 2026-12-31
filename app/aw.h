@@ -85,6 +85,7 @@ struct DPlayerState {
     int   state;
     int   finished;             /* the track played to its end (state STOPPED) */
     char  title[AW_STR], artist[AW_STR], message[AW_STR];
+    char  loc[1024];            /* what title and artist belong to */
     unsigned long rate, bitrate;
     unsigned long elapsed_ms, duration_ms;
     int   seekable, stream;

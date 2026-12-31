@@ -99,8 +99,32 @@ static void parse_id3v2(struct DSource *s, const unsigned char *tag, long size, 
             hdr = 10;
         }
         if (fsize <= 0 || pos + hdr + fsize > size) break;
-        if (!strcmp(id, "TIT2") || !strcmp(id, "TT2")) id3_text(s->title, sizeof(s->title), f + hdr, fsize);
-        else if (!strcmp(id, "TPE1") || !strcmp(id, "TP1")) id3_text(s->artist, sizeof(s->artist), f + hdr, fsize);
+        if (!strcmp(id, "TIT2") || !strcmp(id, "TT2") || !strcmp(id, "TPE1") || !strcmp(id, "TP1")) {
+            /* the frame's own flags: extra bytes before the text, or text we
+               can't read (compressed, encrypted); unsynchronised text undone */
+            const unsigned char *d = f + hdr;
+            long dl = fsize;
+            unsigned char fl = ver >= 3 ? f[9] : 0, *un = NULL;
+            int skip = 0;
+            if (ver == 4) {
+                if (fl & 0x0C) skip = 1;
+                if (fl & 0x40) { d++; dl--; }
+                if (fl & 0x01) { d += 4; dl -= 4; }
+                if ((fl & 0x02) && dl > 0 && (un = malloc((size_t)dl)) != NULL) {
+                    long i, o = 0;
+                    for (i = 0; i < dl; i++) { un[o++] = d[i]; if (d[i] == 0xFF && i + 1 < dl && d[i + 1] == 0) i++; }
+                    d = un; dl = o;
+                }
+            } else if (ver == 3) {
+                if (fl & 0xC0) skip = 1;
+                if (fl & 0x20) { d++; dl--; }
+            }
+            if (!skip && dl > 0) {
+                if (id[1] == 'I') id3_text(s->title, sizeof(s->title), d, dl);
+                else id3_text(s->artist, sizeof(s->artist), d, dl);
+            }
+            free(un);
+        }
         pos += hdr + fsize;
     }
 }
@@ -337,6 +361,7 @@ static size_t on_data(char *buf, size_t sz, size_t n, void *ud)
         }
     }
     c->got_body = 1;
+    if (c->status >= 300) return len;   /* an error page (or a redirect's text): not audio */
     if (c->playlist) {                  /* keep the playlist text (small) */
         long m = (long)(len - done);
         if (c->blen + m < 65536) {

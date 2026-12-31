@@ -1566,7 +1566,10 @@ static void title_update(void)
         aw_latin1_to_utf8(u, t, sizeof(u));
         (void)u;
         /* a file's title goes to the playlist */
-        if (app.cur >= 0 && app.cur < pl.n && ps.title[0] && !ps.stream && aw_strnicmp(pl.it[app.cur].loc, "http", 4)) {
+        /* (a title from the file's tags: with an artist, or when the list has no name) */
+        if (app.cur >= 0 && app.cur < pl.n && ps.title[0] && !ps.stream && aw_strnicmp(pl.it[app.cur].loc, "http", 4) &&
+            (ps.artist[0] || !pl.it[app.cur].name[0]) &&
+            (!strcmp(ps.loc, pl.it[app.cur].loc) || (dl_local(pl.it[app.cur].loc) && !strcmp(ps.loc, dl_local(pl.it[app.cur].loc))))) {
             if (ps.artist[0]) snprintf(pl.it[app.cur].name, sizeof(pl.it[0].name), "%s - %s", ps.artist, ps.title);
             else aw_strlcpy(pl.it[app.cur].name, ps.title, sizeof(pl.it[0].name));
         }
@@ -2536,7 +2539,11 @@ static void now_texts(const char **title, const char **artist)
 {
     static char t[AW_STR], a[AW_STR * 2];
     const char *name = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].name : "";
-    aw_strlcpy(t, ps.title[0] ? ps.title : name[0] ? name : "AmiWave", sizeof(t));
+    {   /* the player's title only when it's for this song (it changes a moment later) */
+        const char *loc = app.cur >= 0 && app.cur < pl.n ? pl.it[app.cur].loc : "";
+        int mine = ps.loc[0] && (!strcmp(ps.loc, loc) || !strncmp(ps.loc, "pcast:", 6) || strstr(ps.loc, "/Podcasts/"));
+        aw_strlcpy(t, ps.title[0] && mine ? ps.title : name[0] ? name : "AmiWave", sizeof(t));
+    }
     a[0] = 0;
     if (ps.state == PS_ERROR || ps.message[0]) aw_strlcpy(a, ps.message, sizeof(a));
     else if (ps.artist[0]) aw_strlcpy(a, ps.artist, sizeof(a));
