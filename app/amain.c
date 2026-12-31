@@ -2316,7 +2316,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3083,11 +3083,37 @@ static int text2(int x, int y, const char *t, int bold, int size, rgb_t c, int w
 
 /* an episode of a show playing (portrait): the cover small beside the
    title, the controls, and under them the show's episodes to scroll and tap */
-static void draw_player_episodes(int now)
+/* the split player's list: 0 the show's episodes, 1 the playlist */
+static int sp_n(int src) { return src ? pl.n : nctx; }
+static const char *sp_url(int src, int i) { return src ? pl.it[i].loc : ctx_eps[i].url; }
+static const char *sp_title(int src, int i)
+{
+    const char *d;
+    if (!src) return ctx_eps[i].title;
+    d = strstr(pl.it[i].name, " - ");       /* "Show - Episode": the episode */
+    return d ? d + 3 : pl.it[i].name[0] ? pl.it[i].name : aw_display_name(pl.it[i].loc);
+}
+static void sp_show(int src, int i, char *out, long size)
+{
+    const char *d;
+    if (!src) { aw_strlcpy(out, ctx_show, size); return; }
+    d = strstr(pl.it[i].name, " - ");
+    if (d && d - pl.it[i].name < size) { memcpy(out, pl.it[i].name, (size_t)(d - pl.it[i].name)); out[d - pl.it[i].name] = 0; }
+    else aw_strlcpy(out, app.plname[0] ? app.plname : "Playlist", size);
+}
+static long sp_secs(int src, int i)
+{
+    struct Prog *pg;
+    if (!src) return ctx_eps[i].secs;
+    pg = prog_find(pl.it[i].loc);
+    return pg && pg->dur ? (long)(pg->dur / 1000) : 0;
+}
+
+static void draw_player_episodes(int src, int now)
 {
     int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad, bottom = H - tabbar_h();
     int side = DP(104), ly0, ly1, rowh = DP(72), i, total, idx = MS(6);
-    static int last_now = -1;
+    static int last_now = -1, last_src = -1;
     const char *title, *artist;
     if (art_img && app.show_art) art_backdrop(H * 40 / 100);
     text(x0, y, "Ami", 1, 22, C_TEXT, 0);
@@ -3103,9 +3129,11 @@ static void draw_player_episodes(int now)
     hit_add(x0, y, x0 + side, y + side, H_VIS, 0, 0);
     now_texts(&title, &artist);
     {
-        const char *t = ctx_eps[now].title;
+        const char *t = sp_title(src, now);
         int tx = x0 + side + DP(14), tw = x1 - tx;
-        text(tx, y + DP(4), ctx_show, 1, 13, C_ACC, tw);
+        char shw[200];
+        sp_show(src, now, shw, sizeof(shw));
+        text(tx, y + DP(4), shw, 1, 13, C_ACC, tw);
         /* the title over two lines when it's long */
         {
             struct RFont *f = font(1, 17);
@@ -3122,9 +3150,9 @@ static void draw_player_episodes(int now)
         }
         if (ps.state == PS_ERROR || ps.state == PS_CONNECTING || ps.state == PS_BUFFERING)
             text(tx, y + DP(74), artist, 0, 13, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : C_DIM, tw);
-        else if (ctx_eps[now].secs > 0) {
+        else if (sp_secs(src, now) > 0) {
             char d[48];
-            snprintf(d, sizeof(d), "%ld min", (ctx_eps[now].secs + 30) / 60);
+            snprintf(d, sizeof(d), sp_secs(src, now) < 60 ? "%ld s" : "%ld min", sp_secs(src, now) < 60 ? sp_secs(src, now) : (sp_secs(src, now) + 30) / 60);
             text(tx, y + DP(74), d, 0, 13, C_DIM, tw);
         }
     }
@@ -3135,34 +3163,34 @@ static void draw_player_episodes(int now)
     y += DP(90);
     /* the episodes */
     box(0, y, W, y + 1, 0, C_LINE, 255);
-    text(x0, y + DP(8), "Episodes", 1, 13, C_DIM, 0);
+    text(x0, y + DP(8), src ? "Up next in the playlist" : "Episodes", 1, 13, C_DIM, 0);
     ly0 = y + DP(30);
     ly1 = bottom;
-    if (now != last_now) {      /* the one playing comes into view */
+    if (now != last_now || src != last_src) {      /* the one playing comes into view */
         int want = now * rowh - (ly1 - ly0) / 3;
         scroll[idx] = want < 0 ? 0 : want;
-        last_now = now;
+        last_now = now; last_src = src;
     }
     {
         int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
-        for (i = 0; i < nctx; i++) {
+        for (i = 0; i < sp_n(src); i++) {
             int ry = ly0 + i * rowh - scroll[idx], cur = i == now, pm, sy;
             struct Prog *pg;
             char sub[96];
             if (ry + rowh < ly0 || ry > ly1) continue;
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 30), 255);
             if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(10), ry + rowh / 2, DP(16), C_ACC);
-            sy = text2(x0 + DP(30), ry + DP(6), ctx_eps[i].title, 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(30), DP(20)) == 2 ? DP(20) : 0;
-            pg = prog_find(ctx_eps[i].url);
-            pm = prog_pm(ctx_eps[i].url);
+            sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(30), DP(20)) == 2 ? DP(20) : 0;
+            pg = prog_find(sp_url(src, i));
+            pm = prog_pm(sp_url(src, i));
             if (pg && pg->fin) {
                 rgb_t g = RGB(0x4C, 0xD9, 0x7B);
                 icon(IC_CHECK, x0 + DP(37), ry + sy + DP(38), DP(12), g);
                 text(x0 + DP(47), ry + sy + DP(31), "Finished", 1, 12, g, 0);
             } else {
-                if (ctx_eps[i].secs > 0) snprintf(sub, sizeof(sub), "%ld min", (ctx_eps[i].secs + 30) / 60);
+                if (sp_secs(src, i) > 0) snprintf(sub, sizeof(sub), sp_secs(src, i) < 60 ? "%ld s" : "%ld min", sp_secs(src, i) < 60 ? sp_secs(src, i) : (sp_secs(src, i) + 30) / 60);
                 else sub[0] = 0;
                 text(x0 + DP(30), ry + sy + DP(29), sub, 0, 12, C_DIM, 0);
                 if (pm > 0) {
@@ -3171,11 +3199,11 @@ static void draw_player_episodes(int now)
                     box(bx0, by, bx0 + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                 }
             }
-            hit_add(0, ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_CTXEP, i, 0);
+            hit_add(0, ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, src ? H_PLROW : H_CTXEP, i, 0);
         }
         R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
     }
-    total = nctx * rowh;
+    total = sp_n(src) * rowh;
     scroll_max[idx] = total > ly1 - ly0 ? total - (ly1 - ly0) : 0;
     if (scroll[idx] > scroll_max[idx]) scroll[idx] = scroll_max[idx];
 }
@@ -3186,7 +3214,11 @@ static void draw_player(void)
     int bottom = H - tabbar_h();
     int land = W > H;
     if (skin_mode) { draw_skin_player(inset_top, bottom); return; }
-    if (!land && episode_now() >= 0 && nctx > 1) { draw_player_episodes(episode_now()); return; }
+    if (!land && episode_now() >= 0 && nctx > 1) { draw_player_episodes(0, episode_now()); return; }
+    if (!land && app.cur >= 0 && app.cur < pl.n && pl.n > 1 && prog_find(pl.it[app.cur].loc)) {    /* a podcast in a playlist */
+        draw_player_episodes(1, app.cur);
+        return;
+    }
     if (!land) {
         int vh, cover = art_img && app.show_art;
         if (cover) art_backdrop(H * 60 / 100);
@@ -3302,7 +3334,7 @@ static void list_play(int k)
         if (!prog_find(row_loc(k))) prog_get(row_loc(k));
         if (pod_eps[k].secs > 0 && !prog_find(row_loc(k))->dur) prog_find(row_loc(k))->dur = (unsigned long)pod_eps[k].secs * 1000;
     }
-    if (mtab == 0) play_index(k);
+    if (mtab == 0) { nctx = 0; play_index(k); }     /* from the playlist: next and back go along it */
     else {
         const char *loc = row_loc(k), *nm = row_name(k);
         int i = pl_find(&pl, loc);
@@ -3914,6 +3946,7 @@ static void tap(const struct Hit *h, int x, int y)
         break;
     case H_ARTTOG: app.show_art = !app.show_art; break;
     case H_CTXEP: episode_play(h->arg); break;
+    case H_PLROW: play_index(h->arg); break;
     case H_SKIPB: player_seek_ms((long)ps.elapsed_ms - 15000, ps.duration_ms); break;
     case H_SKIPF: player_seek_ms((long)ps.elapsed_ms + 15000, ps.duration_ms); break;
     case H_SEG:

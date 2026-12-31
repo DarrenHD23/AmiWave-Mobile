@@ -25,7 +25,8 @@ The tab bar at the bottom has five screens:
   favourites. Sideways, the picture sits on the left and the controls on
   the right. While an episode of a show plays (upright), the cover and the
   controls move up and the show's episodes fill the bottom half: scroll
-  them and tap one to play it.
+  them and tap one to play it. A podcast episode playing from the playlist
+  shows the playlist there the same way.
 - **Music**: Device (all the music on this phone), Podcasts, Radio and
   Favourites, each with a search box. Tap a row to play it, the star at its
   left for the favourites, ⋯ for more. Tick boxes at the left (Device, Radio, Favourites, a show's
