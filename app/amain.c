@@ -3484,7 +3484,7 @@ static void chip(int *x, int y, const char *s)
 {
     int w = textw(s, 1, 12) + DP(20);
     box(*x, y, *x + w, y + DP(26), DP(13), C_SURF2, 255);
-    text_c(*x, *x + w, y + DP(13), s, 1, 12, RGB(0xC9, 0xC6, 0xDA));
+    text_c(*x, *x + w, y + DP(13), s, 1, 12, (app.light ? C_TEXT : RGB(0xC9, 0xC6, 0xDA)));
     *x += w + DP(8);
 }
 
@@ -3666,7 +3666,7 @@ static void draw_player_episodes(int src, int now)
     /* the picture (cover or visualiser) small, the episode beside it */
     if (art_img && app.show_art) draw_art(x0, y, side, DP(14));
     else {
-        box(x0, y, x0 + side, y + side, DP(14), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+        box(x0, y, x0 + side, y + side, DP(14), (app.light ? mixc(C_BG, C_ACC, 22) : mixc(C_BG, trgb(themes[app.theme].bg[1]), 120)), 255);
         draw_vis(app.mode, x0 + DP(6), y + DP(6), side - DP(12), side - DP(12));
     }
     hit_add(x0, y, x0 + side, y + side, H_VIS, 0, 0);
@@ -3786,7 +3786,7 @@ static void draw_player(void)
             box((x0 + x1) / 2 - side / 2 + DP(2), y + DP(8), (x0 + x1) / 2 + side / 2 + DP(2), y + side + DP(10), DP(22), 0, app.light ? 28 : 90);
             draw_art((x0 + x1) / 2 - side / 2, y, side, DP(20));
         } else {
-            box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+            box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), (app.light ? mixc(C_BG, C_ACC, 22) : mixc(C_BG, trgb(themes[app.theme].bg[1]), 120)), 255);
             text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0 - DP(60));
             draw_vis(app.mode, x0 + DP(8), y + DP(34), x1 - x0 - DP(8), vh - DP(44));
         }
@@ -3809,7 +3809,7 @@ static void draw_player(void)
             art_backdrop(H);
             draw_art(x0 + (mid - DP(10) - x0 - side) / 2, inset_top + DP(12), side, DP(20));
         } else {
-            box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+            box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), (app.light ? mixc(C_BG, C_ACC, 22) : mixc(C_BG, trgb(themes[app.theme].bg[1]), 120)), 255);
             text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), mid - x0);
             draw_vis(app.mode, x0 + DP(10), inset_top + DP(44), mid - x0 - DP(30), bottom - inset_top - DP(66));
         }
@@ -4567,7 +4567,7 @@ static void draw_text_entry(void)
     char shown[600];
     box(0, 0, W, H, 0, 0, 150);
     box(x0, y0, x1, y0 + h, DP(18), C_SURF, 255);
-    text(x0 + DP(16), y0 + DP(16), te_prompt, 1, 15, RGB(0xC9, 0xC6, 0xDA), x1 - x0 - DP(32));
+    text(x0 + DP(16), y0 + DP(16), te_prompt, 1, 15, (app.light ? C_TEXT : RGB(0xC9, 0xC6, 0xDA)), x1 - x0 - DP(32));
     box(x0 + DP(12), y0 + DP(48), x1 - DP(12), y0 + DP(100), DP(10), C_SURF2, 255);
     aw_utf8_to_latin1(shown, (unsigned char *)te_text, (long)strlen(te_text), sizeof(shown) - 2);
     strcat(shown, (tick / 12) % 2 ? "_" : " ");
