@@ -13,6 +13,8 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /* What's playing, for the rest of Android: a media session (the lock
@@ -45,10 +47,26 @@ class AwMedia {
         return c == null ? 0 : (c[0] & 255) | (c[1] << 8);
     }
 
+    private static final Handler ui = new Handler(Looper.getMainLooper());
+
+    /* the channel first: a notification on a channel that isn't there
+       would stop the service (and the app) */
+    static void channel(Context c) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm.getNotificationChannel(CHANNEL) != null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Playing", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("What AmiWave is playing, with its buttons");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
     private static void init(Context ctx) {
         if (session != null || Build.VERSION.SDK_INT < 21) return;
         app = ctx.getApplicationContext();
-        session = new MediaSession(app, "AmiWave");
+        channel(app);
+        MediaSession ms = new MediaSession(app, "AmiWave");
+        session = ms;
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { push(CMD_PLAY, 0); }
             @Override public void onPause() { push(CMD_PAUSE, 0); }
@@ -56,14 +74,8 @@ class AwMedia {
             @Override public void onSkipToPrevious() { push(CMD_PREV, 0); }
             @Override public void onStop() { push(CMD_STOP, 0); }
             @Override public void onSeekTo(long ms) { push(CMD_SEEK, ms); }
-        });
+        }, ui);
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "Playing", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("What AmiWave is playing, with its buttons");
-            ch.setShowBadge(false);
-            ((NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE)).createNotificationChannel(ch);
-        }
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) { push(i.getIntExtra("cmd", 0), 0); }
         };
@@ -79,15 +91,22 @@ class AwMedia {
     }
 
     /* the cover: ARGB pixels, size x size (null: none) */
-    static void setArt(int[] px, int size) {
-        try {
-            art = px != null ? Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888) : null;
-            if (session != null) refresh();
-        } catch (Throwable e) { }
+    static void setArt(final int[] px, final int size) {
+        ui.post(new Runnable() { public void run() {
+            try {
+                art = px != null ? Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888) : null;
+                if (session != null && shown) refresh();
+            } catch (Throwable e) { }
+        } });
     }
 
     /* state: 0 stopped, 1 playing, 2 paused, 3 connecting */
-    static void update(Context ctx, String t, String a, int state, long durMs, long posMs) {
+    static void update(final Context ctx, final String t, final String a, final int state, final long durMs, final long posMs) {
+        ui.post(new Runnable() { public void run() { doUpdate(ctx, t, a, state, durMs, posMs); } });
+    }
+
+    /* (on the main thread: the session's callbacks come there) */
+    private static void doUpdate(Context ctx, String t, String a, int state, long durMs, long posMs) {
         try {
             init(ctx);
             if (session == null) return;
@@ -100,8 +119,12 @@ class AwMedia {
             refresh();
             if (!serviceOn) {
                 serviceOn = true;
-                Intent si = new Intent(app, AwPlaybackService.class);
-                if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(si); else app.startService(si);
+                /* startService, not startForegroundService: that one has the
+                   app stopped if the service can't go to the foreground in
+                   time; this one just fails (in the background), and the
+                   notification still shows */
+                try { app.startService(new Intent(app, AwPlaybackService.class)); }
+                catch (Throwable e) { serviceOn = false; }
             }
         } catch (Throwable e) { }
     }

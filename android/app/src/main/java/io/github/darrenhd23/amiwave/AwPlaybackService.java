@@ -18,7 +18,11 @@ public class AwPlaybackService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         self = this;
         Notification n = AwMedia.current();
-        if (n == null) { stopSelf(); return START_NOT_STICKY; }
+        AwMedia.channel(this);
+        if (n == null) {    /* (startForeground is a must after startForegroundService) */
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, AwMedia.CHANNEL) : new Notification.Builder(this);
+            n = b.setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("AmiWave").build();
+        }
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(AwMedia.NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             else startForeground(AwMedia.NOTE_ID, n);
