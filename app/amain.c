@@ -3061,12 +3061,32 @@ static void art_toggle(int x1, int cy)
     hit_add(x1 - w - DP(6), cy - DP(22), x1 + DP(6), cy + DP(22), H_ARTTOG, 0, 0);
 }
 
+/* text over up to two lines, broken at a space; returns the lines used */
+static int text2(int x, int y, const char *t, int bold, int size, rgb_t c, int w, int gap)
+{
+    struct RFont *f = font(bold, size);
+    char l1[300];
+    int n = (int)strlen(t), cut = n;
+    if (n >= (int)sizeof(l1)) n = cut = (int)sizeof(l1) - 1;
+    aw_strlcpy(l1, t, (long)cut + 1);
+    while (cut > 0 && f && rf_width(f, l1) > w) {
+        int c2 = cut - 1;
+        while (c2 > 0 && t[c2] != ' ') c2--;
+        cut = c2 > 0 ? c2 : cut - 1;
+        aw_strlcpy(l1, t, (long)cut + 1);
+    }
+    text(x, y, l1, bold, size, c, w);
+    if (cut >= (int)strlen(t)) return 1;
+    text(x, y + gap, t + cut + (t[cut] == ' '), bold, size, c, w);
+    return 2;
+}
+
 /* an episode of a show playing (portrait): the cover small beside the
    title, the controls, and under them the show's episodes to scroll and tap */
 static void draw_player_episodes(int now)
 {
     int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad, bottom = H - tabbar_h();
-    int side = DP(104), ly0, ly1, rowh = DP(58), i, total, idx = MS(6);
+    int side = DP(104), ly0, ly1, rowh = DP(72), i, total, idx = MS(6);
     static int last_now = -1;
     const char *title, *artist;
     if (art_img && app.show_art) art_backdrop(H * 40 / 100);
@@ -3128,27 +3148,27 @@ static void draw_player_episodes(int now)
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
         for (i = 0; i < nctx; i++) {
-            int ry = ly0 + i * rowh - scroll[idx], cur = i == now, pm;
+            int ry = ly0 + i * rowh - scroll[idx], cur = i == now, pm, sy;
             struct Prog *pg;
             char sub[96];
             if (ry + rowh < ly0 || ry > ly1) continue;
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 30), 255);
             if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(10), ry + rowh / 2, DP(16), C_ACC);
-            text(x0 + DP(30), ry + DP(8), ctx_eps[i].title, 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(30));
+            sy = text2(x0 + DP(30), ry + DP(6), ctx_eps[i].title, 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(30), DP(20)) == 2 ? DP(20) : 0;
             pg = prog_find(ctx_eps[i].url);
             pm = prog_pm(ctx_eps[i].url);
             if (pg && pg->fin) {
                 rgb_t g = RGB(0x4C, 0xD9, 0x7B);
-                icon(IC_CHECK, x0 + DP(37), ry + DP(38), DP(12), g);
-                text(x0 + DP(47), ry + DP(31), "Finished", 1, 12, g, 0);
+                icon(IC_CHECK, x0 + DP(37), ry + sy + DP(38), DP(12), g);
+                text(x0 + DP(47), ry + sy + DP(31), "Finished", 1, 12, g, 0);
             } else {
                 if (ctx_eps[i].secs > 0) snprintf(sub, sizeof(sub), "%ld min", (ctx_eps[i].secs + 30) / 60);
                 else sub[0] = 0;
-                text(x0 + DP(30), ry + DP(31), sub, 0, 12, C_DIM, 0);
+                text(x0 + DP(30), ry + sy + DP(29), sub, 0, 12, C_DIM, 0);
                 if (pm > 0) {
-                    int bx0 = x0 + DP(90), bw = x1 - bx0 - DP(10);
-                    box(bx0, ry + DP(37), bx0 + bw, ry + DP(41), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
-                    box(bx0, ry + DP(37), bx0 + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), ry + DP(41), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
+                    int bx0 = x0 + DP(90), bw = x1 - bx0 - DP(10), by = ry + sy + DP(36);
+                    box(bx0, by, bx0 + bw, by + DP(4), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
+                    box(bx0, by, bx0 + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                 }
             }
             hit_add(0, ry > ly0 ? ry : ly0, W, ry + rowh < ly1 ? ry + rowh : ly1, H_CTXEP, i, 0);
@@ -3371,7 +3391,7 @@ static void device_scan(void)
 static void draw_music(void)
 {
     static const char *const segs[4] = { "Device", "Podcasts", "Radio", "Favourites" };
-    int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = DP(64), sc;
+    int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = mtab == 3 && pod_view ? DP(84) : DP(64), sc;
     int bottom = H - tabbar_h(), mini = app.cur >= 0 && app.cur < pl.n;
     int sw = (W - 2 * pad - DP(8)) / 4, ly0, ly1, total = 0;
     int idx = LIBT ? MS(5) : mtab == 3 ? MS(3 + pod_view) : MS(mtab), pods_mode = mtab == 3, picking = mtab == 4 || sel_mode;
@@ -3484,7 +3504,8 @@ static void draw_music(void)
         int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, n = list_count(), row = 0;
         int more = !(pods_mode && !pod_view) && !picking;    /* shows open on a tap, picks tick: no ... */
         int tick = mtab == 5 || mtab == 1 || mtab == 2 || (pods_mode && pod_view);    /* a tick box first */
-        int sh = tick ? DP(40) : 0;      /* the square and star after it */
+        int eps = pods_mode && pod_view;     /* episodes: the title over two lines, wide */
+        int sh = tick && !eps ? DP(40) : 0;      /* the square and star after it */
         int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22));
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
@@ -3514,7 +3535,10 @@ static void draw_music(void)
                 }
                 if (!picking) hit_add(pad - DP(8), hy0, pad + DP(38), hy1, H_TICK, k, 0);
             }
-            if (!picking || tick) {
+            if (eps) {      /* the star on the right, over the ... */
+                icon(row_starred(k) ? IC_STAR : IC_STAR_O, W - pad - DP(14), ry + DP(22), DP(20), RGB(0xFF, 0xD1, 0x66));
+                hit_add(W - pad - DP(40), hy0, W, ry + DP(40) > hy0 ? ry + DP(40) : hy0, H_ROWSTAR, k, 0);
+            } else if (!picking || tick) {
             if (mtab == 0) sprintf(mark, "%d", k + 1);
             else strcpy(mark, mtab == 1 ? "R" : mtab == 3 ? (pod_view ? "\xbb" : "P") : "\xa4");
             box(pad + sh + DP(4), ry + DP(7), pad + sh + DP(32), ry + DP(29), DP(6), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
@@ -3558,18 +3582,20 @@ static void draw_music(void)
                     const char *loc = row_loc(k);
                     struct Prog *pg = prog_find(loc);
                     int pm = prog_pm(loc);
-                    text(tx, ry + DP(10), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
+                    int sy = DP(33);
+                    if (eps) sy = text2(tx, ry + DP(8), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw, DP(21)) == 2 ? DP(54) : DP(33);
+                    else text(tx, ry + DP(10), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
                     if (pg && pg->fin) {
                         rgb_t g = RGB(0x4C, 0xD9, 0x7B);
-                        icon(IC_CHECK, tx + DP(7), ry + DP(41), DP(14), g);
-                        text(tx + DP(18), ry + DP(33), "Finished", 1, 13, g, 0);
-                        text(tx + DP(18) + textw("Finished", 1, 13) + DP(8), ry + DP(33), sub, 0, 13, C_DIM, tw - DP(26) - textw("Finished", 1, 13));
+                        icon(IC_CHECK, tx + DP(7), ry + sy + DP(8), DP(14), g);
+                        text(tx + DP(18), ry + sy, "Finished", 1, 13, g, 0);
+                        text(tx + DP(18) + textw("Finished", 1, 13) + DP(8), ry + sy, sub, 0, 13, C_DIM, tw - DP(26) - textw("Finished", 1, 13));
                     } else {
-                        text(tx, ry + DP(33), sub, 0, 13, C_DIM, tw);
+                        text(tx, ry + sy, sub, 0, 13, C_DIM, tw);
                         if (pm > 0) {
-                            int bw = tw * 7 / 10;
-                            box(tx, ry + DP(53), tx + bw, ry + DP(57), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
-                            box(tx, ry + DP(53), tx + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), ry + DP(57), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
+                            int bw = tw * 7 / 10, by = ry + sy + DP(20);
+                            box(tx, by, tx + bw, by + DP(4), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
+                            box(tx, by, tx + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                         }
                     }
                 }
@@ -3577,10 +3603,10 @@ static void draw_music(void)
             if (picking) {
                 hit_add(pad - DP(8), hy0, W, hy1, H_ROW, k, 0);
             } else if (more) {
-                icon(IC_DOTS, W - pad - DP(14), ry + rowh / 2, DP(18), C_DIM);
-                hit_add(W - pad - DP(40), hy0, W, hy1, H_ROWMORE, k, 0);
+                icon(IC_DOTS, W - pad - DP(14), eps ? ry + DP(58) : ry + rowh / 2, DP(18), C_DIM);
+                hit_add(W - pad - DP(40), eps && ry + DP(40) > hy0 ? ry + DP(40) : hy0, W, hy1, H_ROWMORE, k, 0);
                 hit_add(pad + sh + DP(44), hy0, W - pad - DP(40), hy1, H_ROW, k, 0);
-                hit_add(pad + (sh ? sh - DP(2) : -DP(8)), hy0, pad + sh + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
+                if (!eps) hit_add(pad + (sh ? sh - DP(2) : -DP(8)), hy0, pad + sh + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             } else {
                 icon(IC_CHEV, W - pad - DP(10), ry + rowh / 2, DP(14), C_DIM);
                 hit_add(pad + DP(44), hy0, W, hy1, H_ROW, k, 0);
@@ -4209,6 +4235,18 @@ int main(int argc, char **argv)
             ctx_eps[nctx].secs = 1800 + nctx * 300;
         }
         aw_strlcpy(ctx_show, "A Test Show", sizeof(ctx_show));
+        if (getenv("AW_FAKEPOD")) {
+            for (npod_eps = 0; npod_eps < nctx; npod_eps++) {
+                memset(&pod_eps[npod_eps], 0, sizeof(pod_eps[0]));
+                aw_strlcpy(pod_eps[npod_eps].url, ctx_eps[npod_eps].url, sizeof(pod_eps[0].url));
+                aw_strlcpy(pod_eps[npod_eps].title, ctx_eps[npod_eps].title, sizeof(pod_eps[0].title));
+                pod_eps[npod_eps].secs = ctx_eps[npod_eps].secs;
+            }
+            aw_strlcpy(pod_eps[0].title, "[Q&A+] How Long Before The Voyagers Get Overtaken by the probes we launch next?", sizeof(pod_eps[0].title));
+            aw_strlcpy(pod_eps[1].date, "Dec 28, 2026", sizeof(pod_eps[1].date));
+            aw_strlcpy(pod_show, "Universe Today Podcast", sizeof(pod_show));
+            pod_view = 1; mtab = 3; screen = SCR_MUSIC;
+        }
         play_index(1);
     }
 #endif
