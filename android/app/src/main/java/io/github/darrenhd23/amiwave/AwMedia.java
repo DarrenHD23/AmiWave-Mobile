@@ -171,6 +171,9 @@ class AwMedia {
         AwPlaybackService.refresh(playing);
     }
 
+    /* at once, from the main thread (the app closing) */
+    static void hideNow() { try { hide(); } catch (Throwable e) { } }
+
     private static void hide() {
         if (session != null) {
             session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build());

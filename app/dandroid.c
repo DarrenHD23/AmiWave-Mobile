@@ -179,3 +179,93 @@ SDL_RWops *aw_android_open(const char *uri)
     return SDL_RWFromFP(f, SDL_TRUE);
 }
 #endif
+
+/* ---- a crash's report, for the next start: crash.txt in the settings
+   folder (the signal, what AmiWave was doing, and where in the code) ---- */
+#ifdef __ANDROID__
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <dlfcn.h>
+#include <unwind.h>
+#include <stdlib.h>
+
+static char crash_path[1100];
+static volatile char crumb[400];
+static struct sigaction old_sa[32];
+
+void aw_crumb(const char *s)
+{
+    int i;
+    for (i = 0; s && s[i] && i < (int)sizeof(crumb) - 1; i++) crumb[i] = s[i];
+    crumb[i] = 0;
+}
+
+static void wr(int fd, const char *s) { if (s) write(fd, s, strlen(s)); }
+static void wr_hex(int fd, unsigned long v)
+{
+    char b[24];
+    int i = 22;
+    b[23] = 0;
+    do { b[i--] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v && i > 1);
+    b[i--] = 'x'; b[i] = '0';
+    wr(fd, b + i);
+}
+
+struct Bt { int fd, n; };
+static _Unwind_Reason_Code bt_one(struct _Unwind_Context *ctx, void *ud)
+{
+    struct Bt *b = ud;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    Dl_info di;
+    if (!pc || b->n++ > 40) return _URC_END_OF_STACK;
+    wr(b->fd, "  ");
+    if (dladdr((void *)pc, &di) && di.dli_fname) {
+        const char *f = strrchr(di.dli_fname, '/');
+        wr(b->fd, f ? f + 1 : di.dli_fname);
+        wr(b->fd, " +");
+        wr_hex(b->fd, (unsigned long)(pc - (uintptr_t)di.dli_fbase));
+        if (di.dli_sname) { wr(b->fd, " "); wr(b->fd, di.dli_sname); }
+    } else wr_hex(b->fd, (unsigned long)pc);
+    wr(b->fd, "\n");
+    return _URC_NO_REASON;
+}
+
+static void on_crash(int sig, siginfo_t *si, void *uc)
+{
+    int fd = open(crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    (void)uc;
+    if (fd >= 0) {
+        struct Bt b;
+        wr(fd, "AmiWave " AW_VERSION " stopped: signal ");
+        wr(fd, sig == SIGSEGV ? "SEGV" : sig == SIGABRT ? "ABRT" : sig == SIGBUS ? "BUS" : sig == SIGFPE ? "FPE" : sig == SIGILL ? "ILL" : "?");
+        wr(fd, " at ");
+        wr_hex(fd, (unsigned long)(si ? si->si_addr : 0));
+        wr(fd, "\ndoing: ");
+        wr(fd, (const char *)crumb);
+        wr(fd, "\nwhere:\n");
+        b.fd = fd; b.n = 0;
+        _Unwind_Backtrace(bt_one, &b);
+        close(fd);
+    }
+    sigaction(sig, &old_sa[sig], NULL);     /* then Android's own handling */
+    raise(sig);
+}
+
+void aw_crash_install(const char *dir)
+{
+    static const int sigs[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
+    static char altstack[65536];
+    stack_t ss;
+    struct sigaction sa;
+    unsigned i;
+    snprintf(crash_path, sizeof(crash_path), "%scrash.txt", dir);
+    ss.ss_sp = altstack; ss.ss_size = sizeof(altstack); ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = on_crash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) sigaction(sigs[i], &sa, &old_sa[sigs[i]]);
+}
+#endif

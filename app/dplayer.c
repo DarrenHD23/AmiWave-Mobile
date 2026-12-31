@@ -107,6 +107,13 @@ static void eq_refresh(unsigned long rate)
 
 static void set_state(int state, const char *msg)
 {
+#ifdef __ANDROID__
+    {
+        char c[300];
+        snprintf(c, sizeof(c), "player state %d %s; %s", state, msg ? msg : "", st.loc);
+        aw_crumb(c);
+    }
+#endif
     SDL_LockMutex(lk);
     st.state = state;
     aw_strlcpy(st.message, msg ? msg : "", sizeof(st.message));

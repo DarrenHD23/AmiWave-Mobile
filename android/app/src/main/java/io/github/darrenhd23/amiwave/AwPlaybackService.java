@@ -54,5 +54,15 @@ public class AwPlaybackService extends Service {
         } catch (Throwable e) { }
     }
 
+    /* swiped away from the recent apps: AmiWave closes, notification and
+       all, so the next start is a clean one */
+    @Override public void onTaskRemoved(Intent root) {
+        AwMedia.hideNow();
+        self = null;
+        try { stopForeground(true); } catch (Throwable e) { }
+        stopSelf();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     @Override public void onDestroy() { if (self == this) self = null; super.onDestroy(); }
 }

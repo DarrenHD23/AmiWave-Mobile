@@ -26,6 +26,28 @@ public class AmiWaveActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        /* a Java crash: its report (crash.txt), shown at the next start */
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        final java.io.File crash = new java.io.File(getFilesDir(), "crash.txt");
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(crash));
+                    w.println("AmiWave stopped: " + e);
+                    w.println("in thread: " + t.getName());
+                    e.printStackTrace(w);
+                    w.close();
+                } catch (Throwable x) { }
+                if (prev != null) prev.uncaughtException(t, e);
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        /* closed for good (not just turned): the notification goes too */
+        if (isFinishing()) AwMedia.hideNow();
+        super.onDestroy();
     }
 
     static String audioPermission() {

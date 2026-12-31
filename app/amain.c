@@ -681,6 +681,13 @@ static void play_index(int i)
     const char *local;
     if (i < 0 || i >= pl.n) return;
     app.cur = i;
+#ifdef __ANDROID__
+    {
+        char c[300];
+        snprintf(c, sizeof(c), "play %d of %d: %s", i + 1, pl.n, pl.it[i].loc);
+        aw_crumb(c);
+    }
+#endif
     local = dl_local(pl.it[i].loc);         /* a podcast episode downloaded: the file */
     if (prog_find(pl.it[i].loc)) {
         prog_start(pl.it[i].loc, 0);
@@ -2794,7 +2801,7 @@ static const struct Hit *hit_at(int x, int y)
 
 /* ---- sheets: a panel that slides up with a list of choices --------------------- */
 
-enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO, SH_GENRE, SH_RGENRE };
+enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL, SH_ADDTO, SH_GENRE, SH_RGENRE, SH_CRASH };
 static int sheet, sheet_arg;
 struct SheetItem { char label[96]; int act; int check; };
 static struct SheetItem sitems[72];
@@ -2802,7 +2809,7 @@ static int nsitems;
 static char sheet_title[160];
 enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
        A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL, A_PL_DELMENU, A_PICK, A_TO_CUR, A_TO_NEW,
-       A_GENRE0 = 1000, A_RGENRE0 = 1100, A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
+       A_GENRE0 = 1000, A_RGENRE0 = 1100, A_CRASHCOPY = 1200, A_NOTHING, A_TO_PL0 = 400, A_PLLOAD0 = 500, A_PLDEL0 = 700 };
 
 static void sadd(const char *label, int act, int check)
 {
@@ -2849,6 +2856,21 @@ static const char *row_art(int k)
     return podart_get(pods.it[k].loc);
 }
 
+/* the report of the last time AmiWave stopped (crash.txt), if any: shown
+   once, with a button that copies it (for an e-mail or a message) */
+static char *crash_text;
+static void sheet_open(int kind, int arg);
+static void crash_check(void)
+{
+    char path[1200];
+    path_in(path, sizeof(path), aw_pref_dir(), "crash.txt");
+    crash_text = read_all(path, NULL);
+    if (!crash_text) return;
+    remove(path);
+    if (!crash_text[0]) { free(crash_text); crash_text = NULL; return; }
+    sheet_open(SH_CRASH, 0);
+}
+
 static void sheet_open(int kind, int arg)
 {
     sheet = kind;
@@ -2866,6 +2888,21 @@ static void sheet_open(int kind, int arg)
             if (dl_local(row_loc(arg))) sadd("Delete the download", A_DL_DEL, -1);
             else if (dl_queued(row_loc(arg)) < 0 && (!pod_eps[arg].not_mp3 || aac_available())) sadd("Download (to listen offline, and skip around)", A_DL, -1);
         } else if (pl_find(&dls, row_loc(arg)) >= 0) sadd("Delete the download", A_DL_DEL, -1);
+    } else if (kind == SH_CRASH) {
+        char line[120];
+        const char *p = crash_text;
+        int n = 0;
+        aw_strlcpy(sheet_title, "AmiWave stopped last time", sizeof(sheet_title));
+        sadd("Copy the report (to send it)", A_CRASHCOPY, -1);
+        while (p && *p && n < 14) {         /* its first lines */
+            const char *e = strchr(p, '\n');
+            long l = e ? (long)(e - p) : (long)strlen(p);
+            if (l >= (long)sizeof(line)) l = sizeof(line) - 1;
+            memcpy(line, p, (size_t)l);
+            line[l] = 0;
+            if (line[0]) { sadd(line, A_NOTHING, -1); n++; }
+            p = e ? e + 1 : NULL;
+        }
     } else if (kind == SH_RGENRE) {
         int i;
         aw_strlcpy(sheet_title, "Stations", sizeof(sheet_title));
@@ -2977,6 +3014,8 @@ static void sheet_act(int act)
     case A_PICK: pick_open(); break;
     case A_TO_CUR: addto_current(); break;
     case A_TO_NEW: text_entry(TE_NEWPL, "Name the new playlist"); break;
+    case A_CRASHCOPY: if (crash_text) { SDL_SetClipboardText(crash_text); set_note("The report is copied: paste it in a message"); } break;
+    case A_NOTHING: return;
     default:
         if (act >= A_RGENRE0 && act < A_RGENRE0 + NRGENRES) {  /* another kind of station */
             app.rgenre = act - A_RGENRE0;
@@ -5193,6 +5232,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return 1;
     }
+#ifdef __ANDROID__
+    aw_crash_install(aw_pref_dir());
+#endif
     prefs_load();
     srand(SDL_GetTicks() ^ 0x5a5a);
     {
@@ -5225,6 +5267,7 @@ int main(int argc, char **argv)
     else app.skin[0] = 0;
     if (getenv("AW_SCREEN")) screen = atoi(getenv("AW_SCREEN")) % NSCR;      /* (previews) */
     if (getenv("AW_TAB")) { mtab = atoi(getenv("AW_TAB")) % 4; if (mtab == 1) radio_search(""); }
+    crash_check();
     if (getenv("AW_POD")) pod_search(getenv("AW_POD"));          /* (previews) */
 #ifdef AW_FAKE_MOBILE
     if (getenv("AW_DISCTEST")) {    /* (a check of Apple's chart: printed, then out) */
@@ -5388,6 +5431,13 @@ int main(int argc, char **argv)
     dl_stop = 1;                    /* a download under way stops */
     if (dl_th) SDL_WaitThread(dl_th, NULL);
     player_quit();
+#ifdef __ANDROID__
+    aw_android_media_update("", "", 0, 0, 0);       /* the notification and the service go */
+    SDL_Delay(300);
+#endif
     SDL_Quit();
+#ifdef __ANDROID__
+    exit(0);        /* the process too: a fresh start next time (SDL can't start twice in one) */
+#endif
     return 0;
 }

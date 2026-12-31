@@ -163,8 +163,15 @@ void aw_android_bar_colors(unsigned nav, unsigned status);
 void aw_android_media_update(const char *title, const char *artist, int state, long dur_ms, long pos_ms);
 void aw_android_media_art(const uint32_t *px, int size);
 long long aw_android_media_poll(void);
+void aw_crash_install(const char *dir);     /* a crash writes crash.txt there */
 int aw_android_list_audio(void (*add)(const char *uri, const char *name));
 SDL_RWops *aw_android_open(const char *uri);
+#endif
+/* what AmiWave is doing, for a crash report (Android; nothing elsewhere) */
+#ifdef __ANDROID__
+void aw_crumb(const char *s);
+#else
+#define aw_crumb(s) ((void)0)
 #endif
 /* a name for the next file the chooser adds (NULL: from the file name) */
 extern const char *aw_choose_name;
