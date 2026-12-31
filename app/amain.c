@@ -2345,7 +2345,7 @@ static struct RBuf R;
 /* ---- colours ------------------------------------------------------------ */
 
 static rgb_t C_BG, C_SURF, C_SURF2, C_LINE, C_TEXT, C_DIM, C_ACC, C_ACC2, C_ONACC;
-static rgb_t C_HI, C_CUR, C_STAR;        /* away from the background (white / black); a playing row's title */
+static rgb_t C_HI, C_CUR, C_STAR, C_ACCF;   /* (C_ACCF: the accent as a fill under dark ink) */        /* away from the background (white / black); a playing row's title */
 
 static rgb_t mixc(rgb_t a, rgb_t b, int k)      /* k/256 of b */
 {
@@ -2373,6 +2373,7 @@ static void set_colours(void)
     C_HI = 0xFFFFFF;
     C_CUR = mixc(C_ACC, 0xFFFFFF, 90);
     C_STAR = RGB(0xFF, 0xD1, 0x66);
+    C_ACCF = C_ACC;
     if (app.light) {
         C_STAR = RGB(0xE0, 0x9A, 0x00);        /* daytime: near white, a hint of the colours; dark text */
         C_BG = mixc(RGB(0xF6, 0xF5, 0xFA), trgb(t->bg[1]), 10);
@@ -2382,6 +2383,10 @@ static void set_colours(void)
         C_TEXT = RGB(0x18, 0x16, 0x22);
         C_DIM = RGB(0x5E, 0x5A, 0x72);
         C_ACC2 = mixc(C_ACC2, 0x000000, 70);    /* (the cyan ones: deeper, to read on white) */
+        {   /* fills (under dark ink): lighter, a dark accent (Ocean's blue) most */
+            int lum = (int)((C_ACC >> 16 & 255) * 3 + (C_ACC >> 8 & 255) * 6 + (C_ACC & 255)) / 10;
+            C_ACCF = mixc(C_ACC, 0xFFFFFF, lum < 120 ? 150 : 70);
+        }
         C_HI = 0x000000;
         C_CUR = mixc(C_ACC, 0x000000, 60);
     }
@@ -2477,7 +2482,8 @@ static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c,
     int tr, tg, tb;
     float r = (float)rad;
     if (app.light) {        /* daytime: brighter steel, a lighter tint (not a dark disc) */
-        tint_c = mixc(tint_c, 0xFFFFFF, 70);
+        int lum = (int)((tint_c >> 16 & 255) * 3 + (tint_c >> 8 & 255) * 6 + (tint_c & 255)) / 10;
+        tint_c = mixc(tint_c, 0xFFFFFF, lum < 120 ? 150 : 90);
         lit = lit >= 256 ? 256 : lit + (256 - lit) * 3 / 4;
     }
     tr = (int)(tint_c >> 16 & 255); tg = (int)(tint_c >> 8 & 255); tb = (int)(tint_c & 255);
@@ -3373,7 +3379,7 @@ static void transport(int x0, int x1, int cy, int big)
     int px = mid - rp - gap - rs, nx = mid + rp + gap + rs;
     int pi = ps.state == PS_PLAYING && ps.stream ? IC_STOP : is_playing() ? IC_PAUSE : IC_PLAY;
     disc(mid, cy + DP(app.light ? 3 : 6), rp, app.metal ? 0 : C_ACC, app.light ? 26 : app.metal ? 90 : 60);     /* its shadow */
-    button_disc(mid, cy, rp, C_ACC, C_ACC, 190);
+    button_disc(mid, cy, rp, C_ACCF, C_ACC, 190);
     icon(pi, mid + (pi == IC_PLAY ? DP(3) : 0), cy, DP(big * 4 / 10), C_ONACC);
     hit_add(mid - rp, cy - rp, mid + rp, cy + rp, H_PLAY, 0, 0);
     if (app.metal) { int a = app.light ? 22 : 80, o = DP(app.light ? 2 : 4); disc(px, cy + o, rs, 0, a); disc(nx, cy + o, rs, 0, a); }
@@ -3518,16 +3524,19 @@ static void dl_button(int cx, int cy, const char *url)
     int q = dl_queued(url), r = DP(13);
     rgb_t c = C_DIM;
     if (dl_local(url)) {
-        box(cx - r, cy - r, cx + r, cy + r, r, C_ACC, 255);
+        box(cx - r, cy - r, cx + r, cy + r, r, C_ACCF, 255);
         c = C_ONACC;
     } else if (q >= 0) {
-        box(cx - r, cy - r, cx + r, cy + r, r, mixc(C_BG, C_ACC, 70), 255);
-        if (q == 0) {       /* a bar under it: how far */
+        char pc[16];
+        box(cx - r, cy - r, cx + r, cy + r, r, mixc(C_BG, C_ACCF, 90), 255);
+        if (q == 0) {       /* how far, under it: a bar and the percent */
             int w = 2 * r * dl_pct / 100;
             box(cx - r, cy + r + DP(3), cx + r, cy + r + DP(6), DP(1), mixc(C_BG, C_HI, 40), 255);
             box(cx - r, cy + r + DP(3), cx - r + (w > DP(2) ? w : DP(2)), cy + r + DP(6), DP(1), C_ACC, 255);
-        }
-        c = C_ACC;
+            snprintf(pc, sizeof(pc), "%d%%", dl_pct);
+        } else aw_strlcpy(pc, "Waiting", sizeof(pc));
+        text_c(cx - DP(30), cx + DP(30), cy + r + DP(15), pc, 1, 11, C_ACC);
+        c = app.light ? C_TEXT : C_ACC;
     }
     line(cx, cy - DP(7), cx, cy + DP(3), DP(2), c);
     line(cx - DP(4), cy - DP(1), cx, cy + DP(3), DP(2), c);
@@ -3796,7 +3805,7 @@ static void header(const char *title, int *y, int with_add)
     text(pad, *y, title, 1, 28, C_TEXT, W / 2);
     if (with_add) {
         int bw = DP(92), x1 = W - DP(16) - inset_side;
-        button_box(x1 - bw, *y - DP(2), x1, *y + DP(42), DP(22), C_ACC, C_ACC, 190);
+        button_box(x1 - bw, *y - DP(2), x1, *y + DP(42), DP(22), C_ACCF, C_ACC, 190);
         icon(IC_PLUS, x1 - bw + DP(24), *y + DP(20), DP(18), C_ONACC);
         text(x1 - bw + DP(40), *y + DP(9), with_add == 2 ? "Find" : "Add", 1, 15, C_ONACC, 0);
         hit_add(x1 - bw, *y - DP(2), x1, *y + DP(42), H_ADD, 0, 0);
@@ -3942,7 +3951,7 @@ static void sel_bar(int *y, const char *what)
     acts[0] = addl; acts[1] = "All"; acts[2] = "None"; acts[3] = "Cancel";
     for (k2 = 3; k2 >= 0; k2--) {
         int bw = textw(acts[k2], 1, 14) + DP(26);
-        if (k2 == 0) button_box(bx - bw, *y, bx, *y + DP(40), DP(20), C_ACC, C_ACC, 190);
+        if (k2 == 0) button_box(bx - bw, *y, bx, *y + DP(40), DP(20), C_ACCF, C_ACC, 190);
         else button_box(bx - bw, *y, bx, *y + DP(40), DP(20), C_SURF2, C_ACC, 46);
         text_c(bx - bw, bx, *y + DP(20), acts[k2], 1, 14, k2 == 0 ? C_ONACC : app.metal ? METAL_INK : C_TEXT);
         hit_add(bx - bw, *y - DP(4), bx, *y + DP(44), H_PICKACT, k2, 0);
@@ -4308,7 +4317,7 @@ static void draw_music(void)
         else snprintf(tm, sizeof(tm), "%s", ps.state == PS_STOPPED ? "Stopped" : e);
         text(px0 + DP(64), my0 + DP(34), tm, 0, 13, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), px1 - px0 - DP(130));
         hit_add(px0, my0, px1 - DP(60), my1, H_MINI, 0, 0);
-        button_disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACC, C_ACC, 190);
+        button_disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACCF, C_ACC, 190);
         icon(is_playing() ? (ps.stream ? IC_STOP : IC_PAUSE) : IC_PLAY, px1 - DP(34) + (is_playing() ? 0 : DP(2)), (my0 + my1) / 2, DP(20), C_ONACC);
         hit_add(px1 - DP(60), my0, px1, my1, H_MINIPLAY, 0, 0);
     }
@@ -4323,7 +4332,7 @@ static void draw_visuals(void)
     header("Visualisers", &y, 0);
     {
         int bw = textw("Done", 1, 15) + DP(32), bx1 = W - DP(16) - inset_side;
-        button_box(bx1 - bw, inset_top + DP(14), bx1, inset_top + DP(58), DP(22), C_ACC, C_ACC, 190);
+        button_box(bx1 - bw, inset_top + DP(14), bx1, inset_top + DP(58), DP(22), C_ACCF, C_ACC, 190);
         text_c(bx1 - bw, bx1, inset_top + DP(36), "Done", 1, 15, C_ONACC);
         hit_add(bx1 - bw, inset_top + DP(10), bx1, inset_top + DP(62), H_VISDONE, 0, 0);
     }
@@ -4378,7 +4387,7 @@ static void draw_settings(void)
         int bw = DP(84), k;
         for (k = 0; k < 2; k++) {
             int bx1 = x1 - in - (1 - k) * (bw + DP(6)), bx0 = bx1 - bw, on = app.light == k;
-            box(bx0, y + DP(12), bx1, y + DP(48), DP(18), on ? C_ACC : C_SURF2, 255);
+            box(bx0, y + DP(12), bx1, y + DP(48), DP(18), on ? C_ACCF : C_SURF2, 255);
             text_c(bx0, bx1, y + DP(30), m[k], 1, 14, on ? C_ONACC : C_TEXT);
             hit_add(bx0, y + DP(6), bx1, y + DP(54), H_LIGHT, k, 0);
         }
@@ -4514,7 +4523,7 @@ static void draw_text_entry(void)
     box(x0 + DP(12), y0 + DP(116), x0 + DP(12) + bw, y0 + DP(160), DP(22), C_SURF2, 255);
     text_c(x0 + DP(12), x0 + DP(12) + bw, y0 + DP(138), "Cancel", 1, 15, C_TEXT);
     hit_add(x0 + DP(12), y0 + DP(116), x0 + DP(12) + bw, y0 + DP(160), H_TE_CANCEL, 0, 0);
-    box(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), DP(22), C_ACC, 255);
+    box(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), DP(22), C_ACCF, 255);
     text_c(x1 - DP(12) - bw, x1 - DP(12), y0 + DP(138), "OK", 1, 15, C_ONACC);
     hit_add(x1 - DP(12) - bw, y0 + DP(116), x1 - DP(12), y0 + DP(160), H_TE_OK, 0, 0);
     {   /* the recent searches of this kind, to tap */
