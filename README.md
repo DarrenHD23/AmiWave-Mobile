@@ -52,7 +52,8 @@ The tab bar at the bottom has five screens:
   the link, on iPhone/iPad after a quick download. A show's episodes have
   their own search box. With no search, Podcasts shows your podcasts, then
   suggestions from your last podcast searches, then Apple's top podcasts
-  (tap *Top podcasts: All* for a genre). Episodes have their own search box, and *Newest* / *Oldest* sets their order (dates show
+  (tap *Top podcasts: All* for a genre), as tiles with their covers or as a
+  list (the two buttons at the right). Episodes have their own search box, and *Newest* / *Oldest* sets their order (dates show
   in the lists and on the Player). AmiWave keeps track of how far you listened to each
   episode (a green bar under it, *Finished* with a tick at the end) and
   goes on where you left off.

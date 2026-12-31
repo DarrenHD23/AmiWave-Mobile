@@ -3,6 +3,7 @@
  * bar, sheets for choices), the Winamp skins (skinwin.c), the playlist,
  * the radio directory, favourites and the settings.
  */
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal, show_art, art_online, wbest, ep_old;
+    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list;
     char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
@@ -195,6 +196,8 @@ static void list_load(struct PlList *l, const char *file)
 }
 
 static int disc_genre_i;                 /* the discover chart: in genres[] */
+static void podart_set(const char *feed, const char *art);
+static const char *podart_get(const char *feed);
 static void prefs_save(void)
 {
     char path[1200], buf[2048];
@@ -206,10 +209,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "genre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "podlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -251,6 +254,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "epold")) app.ep_old = atoi(v);
             else if (!strcmp(p, "genre")) disc_genre_i = atoi(v);
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
+            else if (!strcmp(p, "podlist")) app.pod_list = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
             else if (!strcmp(p, "wbest")) app.wbest = atoi(v);
@@ -1180,12 +1184,144 @@ static void pod_poll(void)
         eps_sort(pod_eps, npod_eps);
         if (pod_res_title[0] && !pod_show[0]) aw_strlcpy(pod_show, pod_res_title, sizeof(pod_show));
         if (pod_res_art[0]) aw_strlcpy(pod_art, pod_res_art, sizeof(pod_art));
+        if (pod_art[0] && pl_find(&pods, pod_feed) >= 0) podart_set(pod_feed, pod_art);
         if (npod_eps) snprintf(pod_msg, sizeof(pod_msg), "%d episodes", npod_eps);
         else aw_strlcpy(pod_msg, pod_err, sizeof(pod_msg));
     }
 }
 
 /* a podcast starred: kept in podcasts.m3u (its feed, its name) */
+/* ---- covers of the shows, small, for the tiles: fetched one at a time
+   in the background, kept on disk (Covers/) and the last ones in memory ---- */
+#define TH_SIZE 144
+#define NTHUMB 120
+static struct Thumb { char url[512]; uint32_t *px; int state; unsigned long used; } thumbs[NTHUMB];
+static SDL_Thread *th_thread;
+static volatile int th_done;
+static int th_job = -1;
+static uint32_t *th_res;
+static char th_url[512];
+
+static unsigned long th_hash(const char *s)
+{
+    unsigned long h = 5381;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h & 0xFFFFFFFFUL;
+}
+
+static int th_work(void *ud)
+{
+    char dir[1200], path[1300];
+    uint32_t *big, *out = NULL;
+    long len = 0;
+    (void)ud;
+    snprintf(dir, sizeof(dir), "%sCovers", aw_pref_dir());
+    snprintf(path, sizeof(path), "%s/%08lx.raw", dir, th_hash(th_url));
+    {   /* had before */
+        char *b = read_all(path, &len);
+        if (b && len == TH_SIZE * TH_SIZE * 4) { th_res = (uint32_t *)b; th_done = 1; return 0; }
+        free(b);
+    }
+    big = art_from_url(th_url);
+    if (big) {
+        out = malloc(TH_SIZE * TH_SIZE * 4);
+        if (out) {          /* ART_SIZE down to TH_SIZE: an average of each square */
+            int x, y;
+            for (y = 0; y < TH_SIZE; y++)
+                for (x = 0; x < TH_SIZE; x++) {
+                    int x0 = x * ART_SIZE / TH_SIZE, x1 = (x + 1) * ART_SIZE / TH_SIZE, y0 = y * ART_SIZE / TH_SIZE, y1 = (y + 1) * ART_SIZE / TH_SIZE;
+                    unsigned long r = 0, g = 0, bl = 0, n = 0;
+                    int i, j;
+                    for (j = y0; j < y1; j++) for (i = x0; i < x1; i++) {
+                        uint32_t c = big[j * ART_SIZE + i];
+                        r += c >> 16 & 255; g += c >> 8 & 255; bl += c & 255; n++;
+                    }
+                    if (!n) n = 1;
+                    out[y * TH_SIZE + x] = 0xFF000000U | (uint32_t)(r / n) << 16 | (uint32_t)(g / n) << 8 | (uint32_t)(bl / n);
+                }
+            {
+                SDL_RWops *f;
+                mkdir(dir, 0755);
+                f = SDL_RWFromFile(path, "wb");
+                if (f) { SDL_RWwrite(f, out, 1, TH_SIZE * TH_SIZE * 4); SDL_RWclose(f); }
+            }
+        }
+        free(big);
+    }
+    th_res = out;
+    th_done = 1;
+    return 0;
+}
+
+/* each frame: a fetched cover in; the next wanted one (most recently asked) out */
+static void th_poll(void)
+{
+    int i, best = -1;
+    if (th_thread && th_done) {
+        SDL_WaitThread(th_thread, NULL);
+        th_thread = NULL;
+        if (th_job >= 0 && !strcmp(thumbs[th_job].url, th_url)) {
+            free(thumbs[th_job].px);
+            thumbs[th_job].px = th_res;
+            thumbs[th_job].state = th_res ? 2 : 3;
+        } else free(th_res);
+        th_res = NULL;
+        th_job = -1;
+    }
+    if (th_thread) return;
+    for (i = 0; i < NTHUMB; i++)
+        if (thumbs[i].url[0] && thumbs[i].state == 0 && SDL_GetTicks() - thumbs[i].used < 1500 &&
+            (best < 0 || thumbs[i].used > thumbs[best].used)) best = i;
+    if (best < 0) return;
+    th_job = best;
+    thumbs[best].state = 1;
+    aw_strlcpy(th_url, thumbs[best].url, sizeof(th_url));
+    th_done = 0;
+    th_thread = SDL_CreateThread(th_work, "AmiWave covers", NULL);
+    if (!th_thread) { thumbs[best].state = 3; th_job = -1; }
+}
+
+/* the cover for url (NULL while it comes, or if there is none) */
+static const uint32_t *thumb(const char *url)
+{
+    int i, free_i = -1, old = -1;
+    if (!url || !url[0] || strlen(url) >= sizeof(thumbs[0].url)) return NULL;
+    for (i = 0; i < NTHUMB; i++) {
+        if (!strcmp(thumbs[i].url, url)) { thumbs[i].used = SDL_GetTicks(); return thumbs[i].state == 2 ? thumbs[i].px : NULL; }
+        if (!thumbs[i].url[0]) { if (free_i < 0) free_i = i; }
+        else if (i != th_job && (old < 0 || thumbs[i].used < thumbs[old].used)) old = i;
+    }
+    i = free_i >= 0 ? free_i : old;
+    if (i < 0) return NULL;
+    free(thumbs[i].px);
+    memset(&thumbs[i], 0, sizeof(thumbs[0]));
+    aw_strlcpy(thumbs[i].url, url, sizeof(thumbs[0].url));
+    thumbs[i].used = SDL_GetTicks();
+    return NULL;
+}
+
+/* your podcasts' covers: podart.txt, "feed<tab>cover address" */
+static struct PlList podart;            /* (loc: the feed, name: the cover) */
+static int podart_loaded;
+static const char *podart_get(const char *feed)
+{
+    int k;
+    if (!podart_loaded) { podart_loaded = 1; list_load(&podart, "podart.m3u"); }
+    k = pl_find(&podart, feed);
+    return k >= 0 ? podart.it[k].name : NULL;
+}
+static void podart_set(const char *feed, const char *art)
+{
+    int k;
+    if (!art || !art[0] || !feed[0] || strlen(art) >= AW_STR) return;
+    podart_get(feed);
+    k = pl_find(&podart, feed);
+    if (k >= 0 && !strcmp(podart.it[k].name, art)) return;
+    if (k >= 0) aw_strlcpy(podart.it[k].name, art, sizeof(podart.it[0].name));
+    else pl_add(&podart, feed, art);
+    list_save(&podart, "podart.m3u");
+}
+
 static void pod_star(const char *feed, const char *name)
 {
     int k = pl_find(&pods, feed);
@@ -2515,7 +2651,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -2584,6 +2720,15 @@ static const char *row_name(int k)
         return t;
     }
     return mtab == 0 ? pl.it[k].name : mtab == 1 ? stations[k].name : favs.it[k].name;
+}
+
+/* a show row's cover address (or NULL) */
+static const char *row_art(int k)
+{
+    if (mtab != 3 || pod_view || k < 0 || k >= list_count()) return NULL;
+    if (!pod_listing_starred()) return pod_shows[k].art;
+    if (k >= pods.n) return dsc[dvis[k - pods.n]].art;
+    return podart_get(pods.it[k].loc);
 }
 
 static void sheet_open(int kind, int arg)
@@ -2803,10 +2948,15 @@ static const char *style_name(int s)
 /* ---- cover art, drawn -------------------------------------------------------- */
 
 /* the art as a square of side `side` at x,y with rounded corners */
-static void draw_art(int x, int y, int side, int rad)
+static void draw_img(const uint32_t *img, int isz, int x, int y, int side, int rad);
+static void draw_art(int x, int y, int side, int rad) { if (art_img) draw_img(art_img, ART_SIZE, x, y, side, rad); }
+
+/* a square picture (isz pixels a side) into a square, corners rounded */
+static void draw_img(const uint32_t *img, int isz, int x, int y, int side, int rad)
 {
     int bx0 = x, by0 = y, bx1 = x + side, by1 = y + side, i, j;
     float r = (float)rad, hs = side * 0.5f, cxf = x + hs, cyf = y + hs;
+    const uint32_t *art_img = img;
     if (!art_img || side < 2) return;
     if (R.cx1) { if (bx0 < R.cx0) bx0 = R.cx0; if (by0 < R.cy0) by0 = R.cy0; if (bx1 > R.cx1) bx1 = R.cx1; if (by1 > R.cy1) by1 = R.cy1; }
     if (bx0 < 0) bx0 = 0;
@@ -2815,10 +2965,10 @@ static void draw_art(int x, int y, int side, int rad)
     if (by1 > R.h) by1 = R.h;
     for (j = by0; j < by1; j++) {
         uint32_t *row = R.px + (long)j * R.w;
-        const uint32_t *src = art_img + (long)((j - y) * ART_SIZE / side) * ART_SIZE;
+        const uint32_t *src = art_img + (long)((j - y) * isz / side) * isz;
         float py = j + 0.5f, qy = fabsf(py - cyf) - (hs - r), my = qy > 0 ? qy : 0;
         for (i = bx0; i < bx1; i++) {
-            uint32_t c = src[(i - x) * ART_SIZE / side], o;
+            uint32_t c = src[(i - x) * isz / side], o;
             float px = i + 0.5f, qx = fabsf(px - cxf) - (hs - r), mx = qx > 0 ? qx : 0;
             int cov = 256;
             if (mx > 0 && my > 0) {
@@ -3635,6 +3785,7 @@ static void row_star(int k)
     if (mtab == 3 && !pod_view) {
         char nm[AW_STR];
         aw_strlcpy(nm, row_name(k), sizeof(nm));
+        if (row_art(k) && row_art(k)[0]) podart_set(row_loc(k), row_art(k));     /* (before it moves) */
         pod_star(row_loc(k), nm);
     } else {
         char loc[1024], nm[AW_STR];
@@ -3642,6 +3793,71 @@ static void row_star(int k)
         aw_strlcpy(nm, row_name(k), sizeof(nm));
         fav_star(loc, nm);
     }
+}
+
+/* the shows as tiles: their covers in a grid, the name under each; the
+   star on the cover. Returns the grid's height */
+static int draw_show_tiles(int pad, int ly0, int ly1, int sc, int n)
+{
+    int gap = DP(12), cols = (W - 2 * pad + gap) / (DP(104) + gap), tw, th, k;
+    static const unsigned char tc[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
+    if (cols < 2) cols = 2;
+    tw = (W - 2 * pad - (cols - 1) * gap) / cols;
+    th = tw + DP(52);
+    for (k = 0; k < n; k++) {
+        int x = pad + (k % cols) * (tw + gap), y = ly0 + DP(4) + (k / cols) * th - sc, hy0, hy1;
+        const uint32_t *im;
+        const char *badge = NULL;
+        char b[16];
+        if (y + th < ly0 || y > ly1) continue;
+        hy0 = y > ly0 ? y : ly0;
+        hy1 = y + th < ly1 ? y + th : ly1;
+        im = thumb(row_art(k));
+        if (im) draw_img(im, TH_SIZE, x, y, tw, DP(12));
+        else {      /* while it comes (or none): a colour and the first letter */
+            char l[2];
+            box(x, y, x + tw, y + tw, DP(12), RGB(tc[k % 5][0], tc[k % 5][1], tc[k % 5][2]), 120);
+            l[0] = row_name(k)[0]; l[1] = 0;
+            text_c(x, x + tw, y + tw / 2, l, 1, 30, 0xFFFFFF);
+        }
+        if (pod_listing_starred() && k >= pods.n) {       /* where it came from */
+            const char *ds = disc_sub[dvis[k - pods.n]];
+            if (ds[0] == '#') { int q = 0; while (ds[q] && ds[q] != ' ' && q < 15) { b[q] = ds[q]; q++; } b[q] = 0; badge = b; }
+            else badge = "For you";
+        }
+        if (badge) {
+            int bw = textw(badge, 1, 11) + DP(12);
+            box(x + DP(6), y + DP(6), x + DP(6) + bw, y + DP(24), DP(9), 0x000000, 170);
+            text_c(x + DP(6), x + DP(6) + bw, y + DP(15), badge, 1, 11, 0xFFFFFF);
+        }
+        /* the star, on a dark disc at the corner */
+        box(x + tw - DP(32), y + DP(4), x + tw - DP(4), y + DP(32), DP(14), 0x000000, 150);
+        icon(row_starred(k) ? IC_STAR : IC_STAR_O, x + tw - DP(18), y + DP(18), DP(16), RGB(0xFF, 0xD1, 0x66));
+        text2(x + DP(2), y + tw + DP(6), row_name(k), 1, 13, C_TEXT, tw - DP(4), DP(18));
+        hit_add(x, hy0, x + tw, hy1, H_ROW, k, 0);
+        if (y + DP(40) > ly0) hit_add(x + tw - DP(40), y > ly0 ? y : ly0, x + tw, y + DP(40), H_ROWSTAR, k, 0);
+    }
+    return (n + cols - 1) / cols * th + DP(8);
+}
+
+/* the tiles / list switch: two small buttons ending at x1 */
+static int view_switch(int x1, int y)
+{
+    int bw = DP(34), i;
+    for (i = 1; i >= 0; i--) {      /* 0 tiles, 1 list */
+        int bx1 = x1 - (1 - i) * (bw + DP(4)), bx0 = bx1 - bw, on = app.pod_list == i, cx = (bx0 + bx1) / 2, cy = y + DP(11);
+        rgb_t c = on ? C_ONACC : C_DIM;
+        box(bx0, y - DP(4), bx1, y + DP(26), DP(8), on ? C_ACC : C_SURF2, on ? 230 : 120);
+        if (i == 0) {
+            int q;
+            for (q = 0; q < 4; q++) box(cx - DP(7) + (q & 1) * DP(8), cy - DP(7) + (q >> 1) * DP(8), cx - DP(1) + (q & 1) * DP(8), cy - DP(1) + (q >> 1) * DP(8), DP(1), c, 255);
+        } else {
+            int q;
+            for (q = 0; q < 3; q++) box(cx - DP(8), cy - DP(6) + q * DP(6) - DP(1), cx + DP(8), cy - DP(6) + q * DP(6) + DP(1), DP(1), c, 255);
+        }
+        hit_add(bx0, y - DP(8), bx1, y + DP(30), H_PODVIEW, i, 0);
+    }
+    return 2 * bw + DP(4);
 }
 
 /* ticking rows: Add (to a playlist), All, None, Cancel; what's left of
@@ -3809,9 +4025,16 @@ static void draw_music(void)
             text(pad + DP(30) + textw("Top podcasts:", 1, 13), y + DP(1), g, 1, 13, C_ACC, 0);
             icon(IC_CHEV, pad + DP(42) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(10), DP(11), C_ACC);
             hit_add(pad, y - DP(6), pad + DP(70) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(26), H_GENRE, 0, 0);
-            if (pod_th || (!ndisc && pod_msg[0])) text(W - pad - textw(pod_th ? "Finding..." : "Tap to try again", 0, 13), y + DP(1),
-                                                       pod_th ? "Finding..." : "Tap to try again", 0, 13, C_DIM, 0);
-            if (!pod_th && !ndisc && pod_msg[0]) hit_add(W / 2, y - DP(6), W, y + DP(26), H_DISCRETRY, 0, 0);
+            {
+                int vx = W - pad - view_switch(W - pad, y) - DP(10);
+                if (pod_th || (!ndisc && pod_msg[0])) text(vx - textw(pod_th ? "Finding..." : "Tap to try again", 0, 13), y + DP(1),
+                                                           pod_th ? "Finding..." : "Tap to try again", 0, 13, C_DIM, 0);
+                if (!pod_th && !ndisc && pod_msg[0]) hit_add(W / 2, y - DP(6), vx, y + DP(26), H_DISCRETRY, 0, 0);
+            }
+            y += DP(30);
+        } else if (pods_mode && !pod_view && npod_shows && !pod_th) {     /* search results: the count, and the switch */
+            text(pad + DP(4), y, pod_msg, 0, 14, C_DIM, W - 2 * pad - DP(90));
+            view_switch(W - pad, y);
             y += DP(30);
         } else if (pods_mode) {
             if (pod_th || (pod_what[0] && !npod_shows)) msg = pod_msg;
@@ -3835,6 +4058,7 @@ static void draw_music(void)
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         int grip = mtab == 0 && !filter[0] && !picking && pl.n > 1, mv = grip && mv_on, kk;
+        int showtiles = pods_mode && !pod_view && !app.pod_list && !picking, tiles_h = 0;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
         if (mv) {   /* dragging a row: where it would go; the list scrolls at the edges */
             if (mv_fy < ly0 + DP(50) && scroll[idx] > 0) scroll[idx] -= DP(9);
@@ -3847,7 +4071,8 @@ static void draw_music(void)
             if (mv_t > pl.n - 1) mv_t = pl.n - 1;
         }
         mv_ly0 = ly0; mv_rowh = rowh;
-        for (kk = 0; kk < n; kk++) {
+        if (showtiles) { tiles_h = draw_show_tiles(pad, ly0, ly1, sc, n); row = n; }
+        for (kk = 0; kk < (showtiles ? 0 : n); kk++) {
             int ry, cur, hy0, hy1;
             char sub[200], mark[8];
             const char *nm;
@@ -3973,7 +4198,7 @@ static void draw_music(void)
                 hit_add(gx - DP(22), hy0, gx + DP(18), hy1, H_GRIP, k, 1);
             }
         }
-        total = row * rowh;
+        total = showtiles ? tiles_h : row * rowh;
         if (!row) {
             const char *e = mtab == 0 ? (filter[0] ? "Nothing in the playlist matches" : "The playlist is empty: press Add") :
                             mtab == 1 ? "" : LIBT ? (lib.n ? "No songs match" : "No music found on this device") :
@@ -4289,6 +4514,7 @@ static void tap(const struct Hit *h, int x, int y)
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
     case H_GENRE: sheet_open(SH_GENRE, 0); break;
+    case H_PODVIEW: if (app.pod_list != h->arg) { app.pod_list = h->arg; scroll[MS(3)] = 0; prefs_save(); } break;
     case H_SPSTAR: {    /* a star in the player's list: the favourites */
         int src = h->arg / 10000, i = h->arg % 10000;
         char u[1024], n[AW_STR];
@@ -4669,6 +4895,7 @@ int main(int argc, char **argv)
         for (i = 0; i < 6; i++) {
             aw_strlcpy(dsc[i].name, nm[i], sizeof(dsc[0].name));
             snprintf(dsc[i].feed, sizeof(dsc[0].feed), "https://example.com/%d.xml", i);
+            snprintf(dsc[i].art, sizeof(dsc[0].art), "https://example.com/art%d.jpg", i);
             if (i < 2) snprintf(disc_sub[i], sizeof(disc_sub[0]), "Suggested: you looked for space");
             else snprintf(disc_sub[i], sizeof(disc_sub[0]), "#%d in Top podcasts \xb7 Somebody", i - 1);
         }
@@ -4771,6 +4998,7 @@ int main(int argc, char **argv)
                 update_vis();
                 radio_poll();
                 pod_poll();
+                th_poll();
                 art_poll();
                 dl_poll();
                 scroll_fling();
