@@ -604,6 +604,8 @@ static void fill_scr(uint32_t c)
 
 static const char *dl_local(const char *url);
 static struct Prog *prog_find(const char *url);
+static void art_hint(const char *loc, const char *url);
+static const char *art_hint_for(const char *loc);
 static void prog_start(const char *url, unsigned long feed_dur);
 
 /* the player's title, artist (and so its cover) are for this list entry:
@@ -624,7 +626,14 @@ static void play_index(int i)
     if (i < 0 || i >= pl.n) return;
     app.cur = i;
     local = dl_local(pl.it[i].loc);         /* a podcast episode downloaded: the file */
-    if (prog_find(pl.it[i].loc)) prog_start(pl.it[i].loc, 0);
+    if (prog_find(pl.it[i].loc)) {
+        prog_start(pl.it[i].loc, 0);
+        app.show_art = 1;       /* an episode starts on its show's cover */
+        {
+            const char *h = art_hint_for(pl.it[i].loc);
+            if (h) art_hint(pl.it[i].loc, h);       /* kept with its progress */
+        }
+    }
     if (!local && prog_find(pl.it[i].loc) && aac_streams()) {
         /* a streamed episode: through the phone's decoder, which can seek
            in it (go on where it was left, skip 15 s) */
@@ -1200,7 +1209,7 @@ static void fav_star(const char *loc, const char *name)
    length from the player, else from the feed (a streamed MP3 has none).
    Played again, an episode goes on where it was left. */
 #define NPROG 600
-static struct Prog { char url[512]; unsigned long pos, dur; int fin; char date[16]; } prog[NPROG];
+static struct Prog { char url[512]; unsigned long pos, dur; int fin; char date[16]; char art[400]; } prog[NPROG];
 static int nprog, prog_dirty;
 static unsigned long prog_saved_at;
 static unsigned long resume_ms;          /* to seek to once the episode plays */
@@ -1226,14 +1235,14 @@ static struct Prog *prog_get(const char *url)
 
 static void prog_save(void)
 {
-    char path[1200], line[700];
+    char path[1200], line[1400];
     SDL_RWops *f;
     int i;
     path_in(path, sizeof(path), aw_pref_dir(), "progress.txt");
     f = SDL_RWFromFile(path, "wb");
     if (!f) return;
     for (i = 0; i < nprog; i++) {
-        snprintf(line, sizeof(line), "%s\t%lu\t%lu\t%d\t%s\n", prog[i].url, prog[i].pos, prog[i].dur, prog[i].fin, prog[i].date);
+        snprintf(line, sizeof(line), "%s\t%lu\t%lu\t%d\t%s\t%s\n", prog[i].url, prog[i].pos, prog[i].dur, prog[i].fin, prog[i].date, prog[i].art);
         SDL_RWwrite(f, line, 1, strlen(line));
     }
     SDL_RWclose(f);
@@ -1252,9 +1261,13 @@ static void prog_load(void)
         *t1++ = 0;
         t2 = strchr(t1, '\t'); if (!t2) continue; *t2++ = 0;
         t3 = strchr(t2, '\t'); if (!t3) continue; *t3++ = 0;
-        t4 = strchr(t3, '\t'); if (t4) *t4++ = 0;     /* the episode's date (later files) */
+        t4 = strchr(t3, '\t'); if (t4) *t4++ = 0;     /* the episode's date, its show's cover (later files) */
         memset(&prog[nprog], 0, sizeof(prog[0]));
-        if (t4) aw_strlcpy(prog[nprog].date, t4, sizeof(prog[0].date));
+        if (t4) {
+            char *t5 = strchr(t4, '\t');
+            if (t5) { *t5++ = 0; aw_strlcpy(prog[nprog].art, t5, sizeof(prog[0].art)); }
+            aw_strlcpy(prog[nprog].date, t4, sizeof(prog[0].date));
+        }
         aw_strlcpy(prog[nprog].url, p, sizeof(prog[0].url));
         prog[nprog].pos = strtoul(t1, NULL, 10);
         prog[nprog].dur = strtoul(t2, NULL, 10);
@@ -1732,13 +1745,19 @@ static void art_hint(const char *loc, const char *url)
     }
     aw_strlcpy(art_hints[i].loc, loc, sizeof(art_hints[0].loc));
     aw_strlcpy(art_hints[i].url, url, sizeof(art_hints[0].url));
+    {   /* an episode keeps its show's cover with its progress (after a restart too) */
+        struct Prog *p = prog_find(loc);
+        if (p && strcmp(p->art, url) && strlen(url) < sizeof(p->art)) { aw_strlcpy(p->art, url, sizeof(p->art)); prog_dirty = 1; }
+    }
 }
 
 static const char *art_hint_for(const char *loc)
 {
     int i;
+    struct Prog *p;
     for (i = 0; i < art_nhints; i++) if (!strcmp(art_hints[i].loc, loc)) return art_hints[i].url;
-    return NULL;
+    p = prog_find(loc);
+    return p && p->art[0] ? p->art : NULL;
 }
 
 static int art_thread(void *ud)
@@ -4228,6 +4247,22 @@ static void set_style(int s)
     set_note(t);
 }
 
+/* the picture's next look: the cover, then each visualiser, then (past
+   the last, or before the first) the cover again when there is one */
+static void vis_step(int dir)
+{
+    static int seen;        /* visualisers shown since the cover */
+    if (art_img && app.show_art) { app.show_art = 0; seen = 1; set_style(app.mode); return; }
+    if (art_img && seen >= NSTYLES) {     /* all of them once: the cover again */
+        app.show_art = 1;
+        app.mode = (app.mode + dir + NSTYLES) % NSTYLES;    /* (the next round starts there) */
+        set_note("The cover");
+        return;
+    }
+    seen++;
+    set_style(app.mode + dir);
+}
+
 static void tap(const struct Hit *h, int x, int y)
 {
     switch (h->id) {
@@ -4245,10 +4280,7 @@ static void tap(const struct Hit *h, int x, int y)
     case H_SHUF: app.shuffle = !app.shuffle; set_note(app.shuffle ? "Shuffle on" : "Shuffle off"); break;
     case H_REP: app.repeat = !app.repeat; set_note(app.repeat ? "Repeat on" : "Repeat off"); break;
     case H_FAV: toggle_fav(); break;
-    case H_VIS:
-        if (art_img && app.show_art) app.show_art = 0;
-        else set_style(app.mode + 1);
-        break;
+    case H_VIS: vis_step(1); break;
     case H_ARTTOG: app.show_art = !app.show_art; break;
     case H_CTXEP: episode_play(h->arg); break;
     case H_PLROW: play_index(h->arg); break;
@@ -4464,8 +4496,7 @@ static void pointer_up(int x, int y)
     if (down_hit.id == H_VOL || down_hit.id == H_EQBAND) return;
     if (dragging == 1) { if (SDL_GetTicks() - last_move_t < 80) fling = vel; return; }
     if (dragging == 2) {
-        if (art_img && app.show_art) app.show_art = 0;
-        else set_style(app.mode + (x < down_x ? 1 : -1));
+        vis_step(x < down_x ? 1 : -1);
         return;
     }
     if (dragging == 3 && down_hit.id != H_SKIN) return;
