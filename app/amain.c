@@ -3360,7 +3360,10 @@ static void draw_vis(int style, int x, int y, int w, int h)
 
 /* ---- the tab bar -------------------------------------------------------------- */
 
-static int tabbar_h(void) { return DP(66) + inset_bot; }
+/* a tiny window (Samsung's pop-up view, a small split screen): only the
+   mini player, no tab bar */
+static int tiny_win(void) { return H < DP(300) || W < DP(240); }
+static int tabbar_h(void) { return tiny_win() ? 0 : DP(66) + inset_bot; }
 
 /* a rounded box shaded corner to corner from c1 (top left) to c2 */
 static void grad_box(int x0, int y0, int x1, int y1, int rad, rgb_t c1, rgb_t c2, int alpha)
@@ -3808,12 +3811,80 @@ static void draw_player_episodes(int src, int now)
     if (scroll[idx] > scroll_max[idx]) scroll[idx] = scroll_max[idx];
 }
 
+/* the picture: the cover, or the visualiser (a tap switches) */
+static void small_picture(int x, int y, int side)
+{
+    if (art_img && app.show_art) draw_art(x, y, side, DP(12));
+    else {
+        box(x, y, x + side, y + side, DP(12), app.light ? mixc(C_BG, C_ACC, 22) : mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
+        draw_vis(app.mode, x + DP(4), y + DP(4), side - DP(8), side - DP(8));
+    }
+    hit_add(x, y, x + side, y + side, H_VIS, 0, 0);
+}
+
+/* a tiny window: the picture, the names and back / play / next */
+static void draw_tiny(void)
+{
+    int pad = DP(10), side = H - 2 * pad, tx, tw, by, r;
+    const char *title, *artist;
+    if (side > W * 4 / 10) side = W * 4 / 10;
+    if (side < DP(40)) side = 0;
+    if (side) small_picture(pad, (H - side) / 2, side);
+    tx = pad + side + (side ? DP(10) : 0);
+    tw = W - tx - pad;
+    now_texts(&title, &artist);
+    text2(tx, pad, title, 1, 14, C_TEXT, tw, DP(18));
+    text(tx, pad + DP(38), artist, 0, 12, C_DIM, tw);
+    r = (H - pad - (pad + DP(58))) / 2;
+    if (r > DP(26)) r = DP(26);
+    if (r < DP(14)) r = DP(14);
+    by = H - pad - r;
+    {
+        int cx = tx + tw / 2, gap = r * 2 + DP(14);
+        int pi = ps.state == PS_PLAYING && ps.stream ? IC_STOP : is_playing() ? IC_PAUSE : IC_PLAY;
+        button_disc(cx - gap, by, r * 8 / 10, C_SURF2, C_ACC, 46);
+        icon(IC_PREV, cx - gap, by, r, app.metal ? METAL_INK : C_TEXT);
+        hit_add(cx - gap - r, by - r, cx - gap + r, by + r, H_PREV, 0, 0);
+        button_disc(cx, by, r, C_ACCF, C_ACC, 190);
+        icon(pi, cx + (pi == IC_PLAY ? DP(2) : 0), by, r, C_ONACC);
+        hit_add(cx - r, by - r, cx + r, by + r, H_PLAY, 0, 0);
+        button_disc(cx + gap, by, r * 8 / 10, C_SURF2, C_ACC, 46);
+        icon(IC_NEXT, cx + gap, by, r, app.metal ? METAL_INK : C_TEXT);
+        hit_add(cx + gap - r, by - r, cx + gap + r, by + r, H_NEXT, 0, 0);
+    }
+}
+
+/* upright but short (a pop-up window, split screen): the picture small
+   beside the names, then the seek bar and the buttons */
+static void draw_player_compact(void)
+{
+    int pad = DP(16) + inset_side, y = inset_top + DP(10), x0 = pad, x1 = W - pad, bottom = H - tabbar_h();
+    int side = DP(96), tx, tw, room;
+    const char *title, *artist;
+    if (side > (x1 - x0) * 4 / 10) side = (x1 - x0) * 4 / 10;
+    small_picture(x0, y, side);
+    tx = x0 + side + DP(12);
+    tw = x1 - tx;
+    now_texts(&title, &artist);
+    text2(tx, y + DP(4), title, 1, 16, C_TEXT, tw, DP(21));
+    text(tx, y + DP(50), artist, 0, 13, C_DIM, tw);
+    y += side + DP(10);
+    draw_seek(x0, x1, &y);
+    room = bottom - y;
+    if (room > DP(60)) {
+        int big = room > DP(150) ? 76 : room > DP(110) ? 60 : 48;
+        if (skip_ok() && room > DP(170)) y += SKIP_ROOM;
+        transport(x0 - DP(8), x1 + DP(8), y + DP(big / 2 + 6), big);
+    }
+}
+
 static void draw_player(void)
 {
     int pad = DP(20) + inset_side, y = inset_top + DP(14), x0 = pad, x1 = W - pad;
     int bottom = H - tabbar_h();
     int land = W > H;
     if (skin_mode) { draw_skin_player(inset_top, bottom); return; }
+    if (!land && bottom - inset_top < DP(560)) { draw_player_compact(); return; }     /* short: a pop-up window */
     if (!land && episode_now() >= 0 && nctx > 1) { draw_player_episodes(0, episode_now()); return; }
     if (!land && app.cur >= 0 && app.cur < pl.n && pl.n > 1 && prog_find(pl.it[app.cur].loc)) {    /* a podcast in a playlist */
         draw_player_episodes(1, app.cur);
@@ -5071,14 +5142,17 @@ static void render_frame(void)
         if (nav != last || C_BG != last_bg) { aw_android_bar_colors(nav, C_BG); last = nav; last_bg = C_BG; }
     }
 #endif
-    switch (screen) {
-    case SCR_PLAYER: draw_player(); break;
-    case SCR_MUSIC: draw_music(); break;
-    case SCR_VIS: draw_visuals(); break;
-    default: draw_settings(); break;
+    if (tiny_win()) draw_tiny();        /* a tiny window: the mini player alone */
+    else {
+        switch (screen) {
+        case SCR_PLAYER: draw_player(); break;
+        case SCR_MUSIC: draw_music(); break;
+        case SCR_VIS: draw_visuals(); break;
+        default: draw_settings(); break;
+        }
+        draw_tabbar();
+        draw_toast();
     }
-    draw_tabbar();
-    draw_toast();
     if (sheet) draw_sheet();
     if (te_kind) draw_text_entry();
     SDL_UpdateTexture(tex, NULL, scr, w * 4);
@@ -5237,6 +5311,13 @@ int main(int argc, char **argv)
                 if (e.type == SDL_APP_DIDENTERFOREGROUND) { in_background = 0; layout(); continue; }
                 if (e.type == SDL_APP_TERMINATING) { prefs_save(); continue; }
                 if (e.type == SDL_KEYDOWN && (e.key.keysym.sym == SDLK_AC_BACK || (e.key.keysym.sym == SDLK_ESCAPE && !te_kind))) { go_back(); continue; }
+                if (e.type == SDL_RENDER_DEVICE_RESET || e.type == SDL_RENDER_TARGETS_RESET) {
+                    /* (the window moved to a pop-up or split screen and back): a new texture */
+                    if (tex) SDL_DestroyTexture(tex);
+                    tex = NULL;
+                    layout();
+                    continue;
+                }
                 if (e.type == SDL_WINDOWEVENT) {
                     if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) layout();
                 } else if (e.type == SDL_TEXTINPUT && te_kind) {
