@@ -69,6 +69,7 @@ static struct {
     signed char eq_band[10];
     int eq_pre;
     int cur, keep_on, metal, show_art, art_online, wbest;
+    char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
 } app;
@@ -204,10 +205,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "cur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "cur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -250,6 +251,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
             else if (!strcmp(p, "wbest")) app.wbest = atoi(v);
+            else if (!strcmp(p, "plname")) aw_strlcpy(app.plname, v, sizeof(app.plname));
             else if (!strcmp(p, "win")) sscanf(v, "%d %d %d %d", &app.x, &app.y, &app.w, &app.h);
             else if (!strcmp(p, "listwin")) sscanf(v, "%d %d %d %d", &app.lx, &app.ly, &app.lw, &app.lh);
             else if (!strcmp(p, "eq")) {
@@ -627,8 +629,11 @@ static int random_track(void)
     }
 }
 
+static int episode_step(int dir);
+
 static void next_track(int dir)
 {
+    if (episode_step(dir)) return;          /* a podcast episode: the show's next or previous */
     if (!pl.n) return;
     if (app.shuffle && dir > 0) { play_index(random_track()); return; }
     {
@@ -704,7 +709,8 @@ static int scroll_max[NSCR + 6];
 
 /* ---- text entry (Open URL, radio search) ---------------------------------- */
 
-enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER, TE_PODCAST, TE_EPFILTER };
+enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER, TE_PODCAST, TE_EPFILTER, TE_PLSAVE };
+static void playlist_save_as(const char *name);
 static char ep_filter[128];             /* a search in one show's episodes */
 static void pod_search(const char *what);
 static char filter[128];                /* the playlist's search */
@@ -809,6 +815,10 @@ static void text_done(int ok)
         aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
         screen = SCR_MUSIC; mtab = 3; pod_view = 0;
         pod_search(l1);
+    } else if (kind == TE_PLSAVE) {
+        char l1[64];
+        aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
+        playlist_save_as(l1);
     } else if (kind == TE_EPFILTER) {
         aw_utf8_to_latin1(ep_filter, (unsigned char *)te_text, (long)strlen(te_text), sizeof(ep_filter));
         scroll[MS(4)] = 0;
@@ -1065,6 +1075,51 @@ static void prog_finished(const char *url)
     prog_save();
 }
 
+/* the show an episode was played from: next and previous go along its
+   episode list (as shown, newest first: next is the one below) */
+static struct { char url[512], title[160]; long secs; int not_mp3; } ctx_eps[EPISODE_MAX];
+static int nctx;
+static char ctx_show[128], ctx_art[512];
+
+static void episode_ctx_set(void)
+{
+    int i;
+    for (i = 0; i < npod_eps && i < EPISODE_MAX; i++) {
+        aw_strlcpy(ctx_eps[i].url, pod_eps[i].url, sizeof(ctx_eps[0].url));
+        aw_strlcpy(ctx_eps[i].title, pod_eps[i].title, sizeof(ctx_eps[0].title));
+        ctx_eps[i].secs = pod_eps[i].secs;
+        ctx_eps[i].not_mp3 = pod_eps[i].not_mp3;
+    }
+    nctx = i;
+    aw_strlcpy(ctx_show, pod_show, sizeof(ctx_show));
+    aw_strlcpy(ctx_art, pod_art, sizeof(ctx_art));
+}
+
+static void art_hint(const char *loc, const char *url);
+static struct Prog *prog_get(const char *url);
+
+static int episode_step(int dir)
+{
+    int i, j;
+    char nm[AW_STR];
+    if (!nctx || app.cur < 0 || app.cur >= pl.n) return 0;
+    for (i = 0; i < nctx && strcmp(ctx_eps[i].url, pl.it[app.cur].loc); i++) ;
+    if (i == nctx) return 0;                /* not one of the show's: the playlist as usual */
+    j = i + dir;
+    if (j < 0 || j >= nctx) { set_note(dir > 0 ? "That was the last episode" : "That's the newest episode"); return 1; }
+    if (ctx_eps[j].not_mp3 && !aac_available()) { set_note("That episode is AAC: AmiWave can't play it here"); return 1; }
+    snprintf(nm, sizeof(nm), "%s - %s", ctx_show, ctx_eps[j].title);
+    art_hint(ctx_eps[j].url, ctx_art);
+    if (!prog_find(ctx_eps[j].url)) prog_get(ctx_eps[j].url);
+    if (ctx_eps[j].secs > 0 && !prog_find(ctx_eps[j].url)->dur) prog_find(ctx_eps[j].url)->dur = (unsigned long)ctx_eps[j].secs * 1000;
+    {
+        int k = pl_find(&pl, ctx_eps[j].url);
+        if (k < 0) { pl_add(&pl, ctx_eps[j].url, nm); k = pl.n - 1; list_save(&pl, "playlist.m3u"); }
+        play_index(k);
+    }
+    return 1;
+}
+
 /* ---- podcast downloads: one at a time, in a thread, into Podcasts/ ----------- */
 
 #include <sys/stat.h>
@@ -1155,6 +1210,101 @@ static void dl_poll(void)
     dl_next();
 }
 
+/* ---- saved playlists: Playlists/<name>.m3u ------------------------------------ */
+
+#include <dirent.h>
+#define MAX_PLAYLISTS 60
+static char pls[MAX_PLAYLISTS][64];
+static int npls;
+
+static void playlists_scan(void)
+{
+    char dir[1200];
+    DIR *d;
+    struct dirent *e;
+    npls = 0;
+    snprintf(dir, sizeof(dir), "%sPlaylists", aw_pref_dir());
+    d = opendir(dir);
+    if (!d) return;
+    while ((e = readdir(d)) != NULL && npls < MAX_PLAYLISTS) {
+        long l = (long)strlen(e->d_name);
+        if (l > 4 && !aw_strnicmp(e->d_name + l - 4, ".m3u", 4) && l - 4 < 64) {
+            char u[64];
+            memcpy(u, e->d_name, (size_t)(l - 4));
+            u[l - 4] = 0;
+            aw_utf8_to_latin1(pls[npls++], (const unsigned char *)u, l - 4, sizeof(pls[0]));
+        }
+    }
+    closedir(d);
+    {   /* by name */
+        int i, j;
+        for (i = 1; i < npls; i++)
+            for (j = i; j > 0 && aw_strnicmp(pls[j - 1], pls[j], 64) > 0; j--) {
+                char t[64];
+                memcpy(t, pls[j], 64); memcpy(pls[j], pls[j - 1], 64); memcpy(pls[j - 1], t, 64);
+            }
+    }
+}
+
+/* the file for a name: letters, digits, spaces, - _ kept */
+static void playlist_file(char *out, long size, const char *name)
+{
+    char safe[64], u[200];
+    int i, o = 0;
+    for (i = 0; name[i] && o < 60; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 32) continue;
+        safe[o++] = (char)c;
+    }
+    safe[o] = 0;
+    aw_trim(safe);
+    aw_latin1_to_utf8(u, safe[0] ? safe : "Playlist", sizeof(u));
+    snprintf(out, size, "Playlists/%s.m3u", u);
+}
+
+static void playlist_save_as(const char *name)
+{
+    char rel[300], dir[1200];
+    if (!name[0]) return;
+    snprintf(dir, sizeof(dir), "%sPlaylists", aw_pref_dir());
+    mkdir(dir, 0755);
+    playlist_file(rel, sizeof(rel), name);
+    list_save(&pl, rel);
+    aw_strlcpy(app.plname, name, sizeof(app.plname));
+    aw_trim(app.plname);
+    set_note("Playlist saved");
+}
+
+static void playlist_load(const char *name)
+{
+    char rel[300], playing[1024] = "";
+    int i;
+    if (app.cur >= 0 && app.cur < pl.n && ps.state != PS_STOPPED) aw_strlcpy(playing, pl.it[app.cur].loc, sizeof(playing));
+    playlist_file(rel, sizeof(rel), name);
+    pl.n = 0;
+    list_load(&pl, rel);
+    app.cur = -1;
+    for (i = 0; playing[0] && i < pl.n; i++) if (!strcmp(pl.it[i].loc, playing)) { app.cur = i; break; }
+    aw_strlcpy(app.plname, name, sizeof(app.plname));
+    list_save(&pl, "playlist.m3u");
+    scroll[MS(0)] = 0;
+    {
+        char t[96];
+        snprintf(t, sizeof(t), "%s: %d songs", name, pl.n);
+        set_note(t);
+    }
+}
+
+static void playlist_delete(const char *name)
+{
+    char rel[300], path[1200];
+    playlist_file(rel, sizeof(rel), name);
+    path_in(path, sizeof(path), aw_pref_dir(), rel);
+    remove(path);
+    if (!strcmp(app.plname, name)) app.plname[0] = 0;
+    set_note("Playlist deleted");
+}
+
 /* ---- cover art: for what's playing, in a thread ----------------------------
    A podcast episode: its show's picture (remembered when it was started);
    a file: the MP3's own picture, else (Settings: look up online) Apple's
@@ -1197,6 +1347,7 @@ static int art_thread(void *ud)
 {
     uint32_t *im = NULL;
     (void)ud;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);     /* the sound goes first */
     if (art_j_url[0]) im = art_from_url(art_j_url);
     if (!im && !art_j_stream && aw_strnicmp(art_j_loc, "http", 4)) im = art_from_file(art_j_loc);
     if (!im && art_j_online && art_j_what[0]) im = art_lookup(art_j_what, 0);
@@ -1233,6 +1384,9 @@ static void art_poll(void)
     snprintf(key, sizeof(key), "%s|%s", loc, ps.stream && !art_hint_for(loc) ? what : "");
     if (!strcmp(key, art_asked) || art_th) return;
     if (strcmp(key, art_have)) { free(art_img); art_img = NULL; art_have[0] = 0; }
+    /* not while a song is starting: decoding a big cover then could hold up
+       the sound */
+    if ((ps.state == PS_PLAYING && ps.elapsed_ms < 1200) || ps.state == PS_CONNECTING || ps.state == PS_BUFFERING) return;
     aw_strlcpy(art_asked, key, sizeof(art_asked));
     aw_strlcpy(art_j_loc, loc, sizeof(art_j_loc));
     aw_strlcpy(art_j_what, what, sizeof(art_j_what));
@@ -1783,7 +1937,7 @@ static void tri(int x0, int y0, int x1, int y1, int x2, int y2, rgb_t c)
 }
 
 enum { IC_PLAY, IC_PAUSE, IC_STOP, IC_PREV, IC_NEXT, IC_SHUF, IC_REP, IC_STAR, IC_STAR_O, IC_VOL, IC_PLUS,
-       IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X, IC_BACK15, IC_FWD15, IC_DOWN };
+       IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X, IC_BACK15, IC_FWD15, IC_DOWN, IC_NOTE };
 
 /* an icon about s pixels across, centred on cx, cy */
 static void icon(int kind, int cx, int cy, int s, rgb_t c)
@@ -1890,6 +2044,13 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
         disc(cx, cy, h * 3 / 10, C_BG, 255);
         break;
     }
+    case IC_NOTE:                       /* a pair of quavers */
+        disc(cx - h * 5 / 10, cy + h * 6 / 10, h * 3 / 10, c, 255);
+        disc(cx + h * 5 / 10, cy + h * 4 / 10, h * 3 / 10, c, 255);
+        line(cx - h * 2 / 10, cy + h * 6 / 10, cx - h * 2 / 10, cy - h * 6 / 10, t, c);
+        line(cx + h * 8 / 10, cy + h * 4 / 10, cx + h * 8 / 10, cy - h * 8 / 10, t, c);
+        line(cx - h * 2 / 10, cy - h * 6 / 10, cx + h * 8 / 10, cy - h * 8 / 10, t + t / 2, c);
+        break;
     case IC_LIST:
         line(cx - h * 8 / 10, cy - h * 6 / 10, cx + h * 4 / 10, cy - h * 6 / 10, t, c);
         line(cx - h * 8 / 10, cy, cx + h * 4 / 10, cy, t, c);
@@ -1920,7 +2081,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -1946,14 +2107,15 @@ static const struct Hit *hit_at(int x, int y)
 
 /* ---- sheets: a panel that slides up with a list of choices --------------------- */
 
-enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD };
+enum { SH_NONE, SH_ROW, SH_SKIN, SH_ABOUT, SH_ADD, SH_PLLOAD, SH_PLDEL };
 static int sheet, sheet_arg;
 struct SheetItem { char label[96]; int act; int check; };
 static struct SheetItem sitems[72];
 static int nsitems;
 static char sheet_title[160];
 enum { A_PLAY = 1, A_FAV_ADD, A_FAV_REM, A_PL_REM, A_TO_PL, A_SKIN_NONE, A_SKIN0 = 100,
-       A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL };
+       A_ADD_DEVICE = 300, A_ADD_URL, A_PL_CLEAR, A_DL, A_DL_DEL, A_PL_DELMENU,
+       A_PLLOAD0 = 500, A_PLDEL0 = 700 };
 
 static void sadd(const char *label, int act, int check)
 {
@@ -2016,6 +2178,9 @@ static void sheet_open(int kind, int arg)
             if (l > 4 && t[strlen(t) - 4] == '.') t[strlen(t) - 4] = 0;
             sadd(t, A_SKIN0 + i, !strcmp(app.skin, skin_list[i]));
         }
+    } else if (kind == SH_ADD && arg == 1) {
+        aw_strlcpy(sheet_title, "A new playlist", sizeof(sheet_title));
+        sadd("Start an empty playlist (save this one first?)", A_PL_CLEAR, -1);
     } else if (kind == SH_ADD) {
         aw_strlcpy(sheet_title, "Add to the playlist", sizeof(sheet_title));
 #ifdef AW_IOS
@@ -2025,6 +2190,17 @@ static void sheet_open(int kind, int arg)
 #endif
         sadd("A stream address (http://...)", A_ADD_URL, -1);
         if (pl.n) sadd("Clear the playlist", A_PL_CLEAR, -1);
+    } else if (kind == SH_PLLOAD || kind == SH_PLDEL) {
+        int i;
+        playlists_scan();
+        aw_strlcpy(sheet_title, kind == SH_PLLOAD ? (npls ? "Load a playlist" : "No saved playlists yet: Save one first") : "Delete a saved playlist", sizeof(sheet_title));
+        for (i = 0; i < npls && nsitems < 70; i++) {
+            char t[96];
+            if (kind == SH_PLDEL) snprintf(t, sizeof(t), "Delete \"%s\"", pls[i]);
+            else aw_strlcpy(t, pls[i], sizeof(t));
+            sadd(t, (kind == SH_PLLOAD ? A_PLLOAD0 : A_PLDEL0) + i, kind == SH_PLLOAD ? !strcmp(pls[i], app.plname) : -1);
+        }
+        if (kind == SH_PLLOAD && npls) sadd("Delete a saved playlist...", A_PL_DELMENU, -1);
     } else if (kind == SH_ABOUT) {
         aw_strlcpy(sheet_title, "AmiWave Mobile " AW_VERSION, sizeof(sheet_title));
     }
@@ -2068,8 +2244,12 @@ static void sheet_act(int act)
     case A_SKIN_NONE: set_skin(""); break;
     case A_ADD_DEVICE: open_files(1); break;
     case A_ADD_URL: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
-    case A_PL_CLEAR: pl.n = 0; app.cur = -1; list_save(&pl, "playlist.m3u"); break;
+    case A_PL_CLEAR: pl.n = 0; app.cur = -1; app.plname[0] = 0; list_save(&pl, "playlist.m3u"); break;
+    case A_PL_DELMENU: sheet_open(SH_PLDEL, 0); break;
     default:
+        if (act >= A_PLLOAD0 && act < A_PLLOAD0 + npls) playlist_load(pls[act - A_PLLOAD0]);
+        else if (act >= A_PLDEL0 && act < A_PLDEL0 + npls) playlist_delete(pls[act - A_PLDEL0]);
+        else
         if (act >= A_SKIN0 && act < A_SKIN0 + MAX_SKINS) set_skin(skin_list[act - A_SKIN0]);
         break;
     }
@@ -2434,8 +2614,8 @@ static int tabbar_h(void) { return DP(62) + inset_bot; }
 
 static void draw_tabbar(void)
 {
-    static const char *const names[5] = { "Player", "Music", "Radio", "Visuals", "Settings" };
-    static const int icons[5] = { IC_PLAY, IC_LIST, IC_RADIO, IC_BARS, IC_GEAR };
+    static const char *const names[5] = { "Player", "Music", "Radio", "Playlist", "Settings" };
+    static const int icons[5] = { IC_PLAY, IC_NOTE, IC_RADIO, IC_LIST, IC_GEAR };
     int i, y0 = H - tabbar_h(), tw = (W - 2 * inset_side - DP(12)) / 5;
     if (app.metal) {    /* a brushed steel bar, darker than the buttons, tinted a little */
         metal_box_lit(0, y0, W, H, 0, C_ACC, 30, 120);
@@ -2444,8 +2624,9 @@ static void draw_tabbar(void)
         box(0, y0, W, y0 + 1, 0, C_LINE, 255);
     }
     for (i = 0; i < 5; i++) {
-        int on = (i == 0 && screen == SCR_PLAYER) || (i == 1 && screen == SCR_MUSIC && mtab != 1) ||
-                 (i == 2 && screen == SCR_MUSIC && mtab == 1) || (i == 3 && screen == SCR_VIS) || (i == 4 && screen == SCR_SETTINGS);
+        int on = (i == 0 && screen == SCR_PLAYER) || (i == 1 && screen == SCR_MUSIC && mtab >= 2) ||
+                 (i == 2 && screen == SCR_MUSIC && mtab == 1) || (i == 3 && screen == SCR_MUSIC && mtab == 0) ||
+                 (i == 4 && (screen == SCR_SETTINGS || screen == SCR_VIS));
         int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw;
         rgb_t c = on ? C_ACC : C_DIM;
         if (app.metal) {    /* the one shown: a bright tinted plate, dark ink */
@@ -2740,6 +2921,7 @@ static void list_play(int k)
     }
     if (mtab == 3 && pod_view && pod_eps[k].not_mp3 && !aac_available()) { set_note("This episode is AAC (.m4a): AmiWave plays MP3 only"); return; }
     if (mtab == 3 && pod_view) {
+        episode_ctx_set();
         art_hint(row_loc(k), pod_art);
         if (!prog_find(row_loc(k))) prog_get(row_loc(k));
         if (pod_eps[k].secs > 0 && !prog_find(row_loc(k))->dur) prog_find(row_loc(k))->dur = (unsigned long)pod_eps[k].secs * 1000;
@@ -2784,26 +2966,42 @@ static void row_star(int k)
     }
 }
 
-/* the tabs in the order shown; mtab values */
-static const int seg_tab[4] = { 0, 1, 3, 2 };
+/* Music's tabs in the order shown; mtab values (the playlist has its own screen) */
+static const int seg_tab[3] = { 3, 1, 2 };
 
 static void draw_music(void)
 {
-    static const char *const segs[4] = { "Playlist", "Radio", "Podcasts", "Favourites" };
+    static const char *const segs[3] = { "Podcasts", "Radio", "Favourites" };
     int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = DP(64), sc;
     int bottom = H - tabbar_h(), mini = app.cur >= 0 && app.cur < pl.n;
-    int sw = (W - 2 * pad - DP(8)) / 4, ly0, ly1, total = 0;
+    int sw = (W - 2 * pad - DP(8)) / 3, ly0, ly1, total = 0;
     int idx = mtab == 3 ? MS(3 + pod_view) : MS(mtab), pods_mode = mtab == 3;
     const char *msg = NULL;
-    header(mtab == 1 ? "Radio" : mtab == 3 ? "Podcasts" : "Music", &y, mtab == 2 ? 0 : mtab == 0 ? 1 : 2);
-    box(pad, y, W - pad, y + DP(48), DP(14), C_SURF, 255);
-    for (i = 0; i < 4; i++) {
-        int x0 = pad + DP(4) + i * sw, on = seg_tab[i] == mtab;
-        if (on) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
-        text_c(x0 + DP(2), x0 + sw - DP(2), y + DP(24), segs[i], 1, 13, on ? 0xFFFFFF : C_DIM);
-        hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, seg_tab[i], 0);
+    header(mtab == 1 ? "Radio" : mtab == 3 ? "Podcasts" : mtab == 0 ? "Playlist" : "Music", &y, mtab == 2 ? 0 : mtab == 0 ? 1 : 2);
+    if (mtab == 0) {        /* the playlist: its name, and save / load / new */
+        static const char *const acts[3] = { "Save", "Load", "New" };
+        int bx = W - pad, k2;
+        char nm[96];
+        snprintf(nm, sizeof(nm), "%s \xb7 %d songs", app.plname[0] ? app.plname : "Not saved", pl.n);
+        for (k2 = 2; k2 >= 0; k2--) {
+            int bw = textw(acts[k2], 1, 14) + DP(28);
+            button_box(bx - bw, y, bx, y + DP(40), DP(20), C_SURF2, C_ACC, 46);
+            text_c(bx - bw, bx, y + DP(20), acts[k2], 1, 14, app.metal ? METAL_INK : C_TEXT);
+            hit_add(bx - bw, y - DP(4), bx, y + DP(44), H_PLACT, k2, 0);
+            bx -= bw + DP(8);
+        }
+        text(pad + DP(4), y + DP(10), nm, 1, 15, C_TEXT, bx - pad - DP(10));
+        y += DP(52);
+    } else {
+        box(pad, y, W - pad, y + DP(48), DP(14), C_SURF, 255);
+        for (i = 0; i < 3; i++) {
+            int x0 = pad + DP(4) + i * sw, on = seg_tab[i] == mtab;
+            if (on) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
+            text_c(x0 + DP(2), x0 + sw - DP(2), y + DP(24), segs[i], 1, 14, on ? 0xFFFFFF : C_DIM);
+            hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, seg_tab[i], 0);
+        }
+        y += DP(58);
     }
-    y += DP(58);
     if (pods_mode && pod_view) {         /* back to the shows, and the show */
         box(pad, y, W - pad, y + DP(44), DP(12), C_SURF, 255);
         line(pad + DP(24), y + DP(16), pad + DP(18), y + DP(22), DP(2.5f), C_TEXT);
@@ -2984,6 +3182,12 @@ static void draw_visuals(void)
     int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
     int cols = W > H ? 2 : 1, cw = (W - 2 * pad - (cols - 1) * DP(10)) / cols;
     header("Visualisers", &y, 0);
+    {
+        int bw = textw("Done", 1, 15) + DP(32), bx1 = W - DP(16) - inset_side;
+        button_box(bx1 - bw, inset_top + DP(14), bx1, inset_top + DP(58), DP(22), C_ACC, C_ACC, 190);
+        text_c(bx1 - bw, bx1, inset_top + DP(36), "Done", 1, 15, C_ONACC);
+        hit_add(bx1 - bw, inset_top + DP(10), bx1, inset_top + DP(62), H_VISDONE, 0, 0);
+    }
     text(DP(20) + inset_side, y - DP(14), "Tap one to use it. Swipe the player's picture to go through them.", 0, 13, C_DIM, W - 2 * pad);
     y += DP(14);
     ly0 = y;
@@ -3090,7 +3294,13 @@ static void draw_settings(void)
     y += 6 * DP(50) + DP(20);
 
     /* more */
-    box(x0, y, x1, y + 3 * DP(50) + DP(8), DP(16), C_SURF, 255);
+    box(x0, y, x1, y + 4 * DP(50) + DP(14), DP(16), C_SURF, 255);
+    text(x0 + in, y + DP(19), "Visualisers", 0, 16, C_TEXT, 0);
+    text(x1 - in - DP(16) - textw(style_name(app.mode), 0, 15), y + DP(20), style_name(app.mode), 0, 15, C_DIM, 0);
+    icon(IC_CHEV, x1 - in - DP(6), y + DP(29), DP(14), C_DIM);
+    box(x0 + in, y + DP(54) - 1, x1 - in, y + DP(54), 0, C_LINE, 255);
+    hit_add(x0, y, x1, y + DP(54), H_VISROW, 0, 0);
+    y += DP(54);
     {
         char skn[96];
         long l = (long)strlen(app.skin);
@@ -3217,9 +3427,9 @@ static void tap(const struct Hit *h, int x, int y)
     switch (h->id) {
     case H_TAB:
         if (h->arg == 0) screen = SCR_PLAYER;
-        else if (h->arg == 1) { screen = SCR_MUSIC; if (mtab == 1) mtab = 0; }
+        else if (h->arg == 1) { screen = SCR_MUSIC; if (mtab < 2) mtab = 3; }
         else if (h->arg == 2) { screen = SCR_MUSIC; mtab = 1; if (!nstations && !radio_th) radio_search(""); }
-        else if (h->arg == 3) screen = SCR_VIS;
+        else if (h->arg == 3) { screen = SCR_MUSIC; mtab = 0; }
         else screen = SCR_SETTINGS;
         break;
     case H_PLAY: play_pause(); break;
@@ -3255,6 +3465,15 @@ static void tap(const struct Hit *h, int x, int y)
         break;
     case H_ROWSTAR: row_star(h->arg); break;
     case H_PODBACK: pod_view = 0; break;
+    case H_PLACT:
+        if (h->arg == 0) {
+            text_entry(TE_PLSAVE, "Save the playlist as");
+            aw_latin1_to_utf8(te_text, app.plname, sizeof(te_text));
+        } else if (h->arg == 1) sheet_open(SH_PLLOAD, 0);
+        else sheet_open(SH_ADD, 1);
+        break;
+    case H_VISROW: screen = SCR_VIS; break;
+    case H_VISDONE: screen = SCR_SETTINGS; break;
     case H_EPSEARCH:
         if (h->arg == 1) { ep_filter[0] = 0; scroll[MS(4)] = 0; }
         else text_entry(TE_EPFILTER, "Search the episodes");
@@ -3459,6 +3678,7 @@ static void go_back(void)
     if (te_kind) text_done(0);
     else if (sheet) sheet = SH_NONE;
     else if (screen == SCR_MUSIC && mtab == 3 && pod_view) pod_view = 0;
+    else if (screen == SCR_VIS) screen = SCR_SETTINGS;
     else if (screen != SCR_PLAYER) screen = SCR_PLAYER;
     else {
 #ifdef __ANDROID__
@@ -3570,6 +3790,8 @@ int main(int argc, char **argv)
             if (ps.finished) {
                 ps.finished = 0;
                 if (app.cur >= 0 && app.cur < pl.n) prog_finished(pl.it[app.cur].loc);
+                if (episode_step(1)) ;
+                else
                 if (app.shuffle && pl.n > 1) play_index(random_track());
                 else if (app.cur + 1 < pl.n) play_index(app.cur + 1);
                 else if (app.repeat && pl.n) play_index(0);

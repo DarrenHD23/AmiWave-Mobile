@@ -389,7 +389,7 @@ static int play_aac(const char *url)
             SDL_UnlockMutex(lk);
         }
         aq_put(pcm, (unsigned long)n);
-        while (queued_frames() > src_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
+        while (queued_frames() > src_rate * 6 / 10 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
         SDL_LockMutex(lk);
         {
             unsigned long played = vis_written - frames_base - queued_frames();
@@ -576,7 +576,7 @@ static int play_one(const char *url)
         }
         audio_ms += n * 1000 / (mf.header.samplerate ? mf.header.samplerate : 44100);
         /* stay about a third of a second ahead */
-        while (queued_frames() > src_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
+        while (queued_frames() > src_rate * 6 / 10 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
         SDL_LockMutex(lk);
         {
             unsigned long played = vis_written - frames_base - queued_frames();
@@ -615,6 +615,9 @@ static int play_one(const char *url)
 static int thread_main(void *ud)
 {
     (void)ud;
+    /* ahead of the picture work and the cover decoding: the sound must never
+       wait (a decoder that falls behind starves the device: a buzz) */
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
     for (;;) {
         int c, r;
         char url[1024];

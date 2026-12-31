@@ -19,30 +19,31 @@ every change:
 
 The tab bar at the bottom has five screens:
 
-- **Player**: the visualiser (swipe it or tap it for the next style), the
-  song, a seek bar, big shuffle / previous / play / next / repeat buttons,
-  the volume and a star for the favourites. Sideways, the visualiser sits on
-  the left and the controls on the right.
-- **Music**: Playlist, Radio, Podcasts and Favourites, with a search box.
-  Tap a row to play it, the star at its left to make it a favourite (or
-  take it out), or ⋯ for more. *Add* puts in music or a stream address. A
-  mini player sits above the tab bar.
-- **Radio**: the same screen on the Radio tab; search the radio-browser.info
-  directory of 40,000 stations.
+- **Player**: the visualiser or the cover (swipe or tap it), the song, a
+  seek bar, big shuffle / previous / play / next / repeat buttons (and back
+  and forward 15 s for what can seek), the volume and a star for the
+  favourites. Sideways, the picture sits on the left and the controls on
+  the right.
+- **Music**: Podcasts, Radio and Favourites, each with a search box. Tap a
+  row to play it, the star at its left for the favourites, ⋯ for more.
+- **Radio**: Music's Radio tab: search the radio-browser.info directory of
+  40,000 stations.
+- **Playlist**: what's playing, in order, with its own search. *Save* keeps
+  it under a name, *Load* brings back a saved one (or deletes one), *New*
+  starts an empty one, *Add* puts in music or a stream address.
+- **Settings**: colours, the equaliser and its presets, switches, the
+  **Visualisers** (every style as a live preview; tap one to use it), the
+  Winamp skin, a stream address, About.
 - **Podcasts**: search Apple's podcast directory; tap a show for its
-  episodes, tap one to play it. Star a show to keep it under Your podcasts
-  (the list you see with no search), star an episode for the favourites.
-  ⋯ on an episode downloads it (into AmiWave's own folder): then it plays
-  from the phone, offline, and you can skip around in it. Episodes in AAC
-  (.m4a, common for podcasts) play through the phone's own decoder: on
-  Android straight from the link, on iPhone/iPad after a quick download.
-  A show's episodes have their own search box. AmiWave keeps track of how
-  far you listened to each episode (a green bar under it, *Finished* with a
-  tick at the end) and goes on where you left off.
-- **Skip 15 s**: for anything that can seek (MP3s, downloaded episodes),
-  back 15 s and forward 15 s buttons sit above previous and next.
-- **Recent searches**: each search box (playlist, radio, podcasts) lists
-  your last searches to tap again; Clear empties the list.
+  episodes, tap one to play it. Next and previous then go along the show's
+  episodes. Star a show to keep it under Your podcasts, star an episode for
+  the favourites. ⋯ on an episode downloads it (into AmiWave's own folder):
+  then it plays from the phone, offline. Episodes in AAC (.m4a, common for
+  podcasts) play through the phone's own decoder: on Android straight from
+  the link, on iPhone/iPad after a quick download. A show's episodes have
+  their own search box. AmiWave keeps track of how far you listened to each
+  episode (a green bar under it, *Finished* with a tick at the end) and
+  goes on where you left off.
 - **Cover art**: the Player shows the cover of what's playing: the MP3's
   own picture, a podcast's show picture, or for a radio station (and MP3s
   without one) the cover Apple's directory has for the artist and song
