@@ -2381,8 +2381,7 @@ static void set_colours(void)
         C_LINE = mixc(C_BG, 0x000000, 40);
         C_TEXT = RGB(0x18, 0x16, 0x22);
         C_DIM = RGB(0x5E, 0x5A, 0x72);
-        C_ACC = mixc(C_ACC, 0x000000, 40);      /* a little deeper, to read on white */
-        C_ACC2 = mixc(C_ACC2, 0x000000, 70);
+        C_ACC2 = mixc(C_ACC2, 0x000000, 70);    /* (the cyan ones: deeper, to read on white) */
         C_HI = 0x000000;
         C_CUR = mixc(C_ACC, 0x000000, 60);
     }
@@ -2475,8 +2474,13 @@ static void metal_box(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int
 static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c, int tint, int lit)
 {
     int x, y, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1, h = y1 - y0, rim = DP(2) > 1 ? DP(2) : 1;
-    int tr = (int)(tint_c >> 16 & 255), tg = (int)(tint_c >> 8 & 255), tb = (int)(tint_c & 255);
+    int tr, tg, tb;
     float r = (float)rad;
+    if (app.light) {        /* daytime: brighter steel, a lighter tint (not a dark disc) */
+        tint_c = mixc(tint_c, 0xFFFFFF, 70);
+        lit = lit >= 256 ? 256 : lit + (256 - lit) * 3 / 4;
+    }
+    tr = (int)(tint_c >> 16 & 255); tg = (int)(tint_c >> 8 & 255); tb = (int)(tint_c & 255);
     if (h < 2 || x1 - x0 < 2) return;
     if (R.cx1) { if (bx0 < R.cx0) bx0 = R.cx0; if (by0 < R.cy0) by0 = R.cy0; if (bx1 > R.cx1) bx1 = R.cx1; if (by1 > R.cy1) by1 = R.cy1; }
     if (bx0 < 0) bx0 = 0;
@@ -2487,7 +2491,7 @@ static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c,
     if (r > h / 2.0f) r = h / 2.0f;
     for (y = by0; y < by1; y++) {
         float py = y + 0.5f, t = (py - y0) / h, band = (t - 0.3f) / 0.16f;
-        int base = 222 - (int)(112 * t) + (int)(40.0f / (1.0f + band * band));
+        int base = (app.light ? 236 - (int)(70 * t) : 222 - (int)(112 * t)) + (int)(40.0f / (1.0f + band * band));
         uint32_t *row = R.px + (long)y * R.w;
         for (x = bx0; x < bx1; x++) {
             /* the rounded box's signed distance (negative inside) */
@@ -2528,12 +2532,14 @@ static void metal_box_lit(int x0, int y0, int x1, int y1, int rad, rgb_t tint_c,
 /* a round button: brushed metal, or flat when that is off */
 static void button_disc(int cx, int cy, int r, rgb_t flat, rgb_t tint_c, int tint)
 {
+    if (app.metal && app.light) disc(cx, cy, r + DP(1), mixc(C_BG, 0x000000, 34), 255);    /* an edge, on a light page */
     if (app.metal) metal_box(cx - r, cy - r, cx + r, cy + r, r, tint_c, tint);
     else disc(cx, cy, r, flat, 255);
 }
 
 static void button_box(int x0, int y0, int x1, int y1, int rad, rgb_t flat, rgb_t tint_c, int tint)
 {
+    if (app.metal && app.light) box(x0 - DP(1), y0 - DP(1), x1 + DP(1), y1 + DP(1), rad + DP(1), mixc(C_BG, 0x000000, 34), 255);
     if (app.metal) metal_box(x0, y0, x1, y1, rad, tint_c, tint);
     else box(x0, y0, x1, y1, rad, flat, 255);
 }
@@ -3309,8 +3315,8 @@ static void draw_tabbar(void)
         int x0 = inset_side + DP(6) + i * tw, x1 = x0 + tw;
         rgb_t c = on ? C_ACC : C_DIM;
         if (app.metal) {    /* the one shown: a bright tinted plate, dark ink */
-            c = on ? METAL_INK : RGB(0xE4, 0xE2, 0xEC);
-            if (on) metal_box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), C_ACC, 170);
+            c = on ? METAL_INK : app.light ? RGB(0x3A, 0x38, 0x48) : RGB(0xE4, 0xE2, 0xEC);
+            if (on) metal_box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), C_ACC, app.light ? 230 : 170);
         } else if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
         icon(icons[i], (x0 + x1) / 2, y0 + DP(23), DP(22), c);
         text_c(x0, x1, y0 + DP(45), names[i], 1, 11, c);
@@ -3366,11 +3372,11 @@ static void transport(int x0, int x1, int cy, int big)
     int mid = (x0 + x1) / 2, rp = DP(big / 2), rs = DP(big * 36 / 100), gap = DP(10);
     int px = mid - rp - gap - rs, nx = mid + rp + gap + rs;
     int pi = ps.state == PS_PLAYING && ps.stream ? IC_STOP : is_playing() ? IC_PAUSE : IC_PLAY;
-    disc(mid, cy + DP(6), rp, app.metal ? 0 : C_ACC, app.metal ? 90 : 60);     /* its shadow */
+    disc(mid, cy + DP(app.light ? 3 : 6), rp, app.metal ? 0 : C_ACC, app.light ? 26 : app.metal ? 90 : 60);     /* its shadow */
     button_disc(mid, cy, rp, C_ACC, C_ACC, 190);
     icon(pi, mid + (pi == IC_PLAY ? DP(3) : 0), cy, DP(big * 4 / 10), C_ONACC);
     hit_add(mid - rp, cy - rp, mid + rp, cy + rp, H_PLAY, 0, 0);
-    if (app.metal) { disc(px, cy + DP(4), rs, 0, 80); disc(nx, cy + DP(4), rs, 0, 80); }
+    if (app.metal) { int a = app.light ? 22 : 80, o = DP(app.light ? 2 : 4); disc(px, cy + o, rs, 0, a); disc(nx, cy + o, rs, 0, a); }
     button_disc(px, cy, rs, C_SURF2, C_ACC, 46);
     icon(IC_PREV, px, cy, DP(big * 3 / 10), app.metal ? METAL_INK : C_TEXT);
     hit_add(px - rs, cy - rs, px + rs, cy + rs, H_PREV, 0, 0);
@@ -3712,7 +3718,7 @@ static void draw_player(void)
         if (vh < DP(150)) vh = DP(150);
         if (cover) {
             int side = vh < x1 - x0 + DP(8) ? vh : x1 - x0 + DP(8);
-            box((x0 + x1) / 2 - side / 2 + DP(2), y + DP(8), (x0 + x1) / 2 + side / 2 + DP(2), y + side + DP(10), DP(22), 0, 90);
+            box((x0 + x1) / 2 - side / 2 + DP(2), y + DP(8), (x0 + x1) / 2 + side / 2 + DP(2), y + side + DP(10), DP(22), 0, app.light ? 28 : 90);
             draw_art((x0 + x1) / 2 - side / 2, y, side, DP(20));
         } else {
             box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
