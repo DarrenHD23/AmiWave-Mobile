@@ -1458,9 +1458,12 @@ static void sel_done(int added, const char *where)
     if (mtab == 4) mtab = 0;
 }
 
+static void addto_saved(const char *name);
 static void addto_current(void)
 {
-    int added = addq_into(&pl);
+    int added;
+    if (app.plname[0]) { addto_saved(app.plname); return; }    /* kept under its name too */
+    added = addq_into(&pl);
     list_save(&pl, "playlist.m3u");
     sel_done(added, "the playlist");
 }
@@ -2286,7 +2289,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3376,6 +3379,16 @@ static void draw_music(void)
             hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, seg_tab[i], 0);
         }
         y += DP(58);
+        {   /* the playlist loaded: where ticked rows go */
+            char nm[160];
+            snprintf(nm, sizeof(nm), "%s \xb7 %d", app.plname[0] ? app.plname : "Not saved", pl.n);
+            icon(IC_LIST, pad + DP(12), y + DP(10), DP(16), C_ACC);
+            text(pad + DP(28), y + DP(1), "Playlist:", 1, 13, C_DIM, 0);
+            text(pad + DP(32) + textw("Playlist:", 1, 13), y + DP(1), nm, 1, 13, C_TEXT, W - 2 * pad - DP(110));
+            icon(IC_CHEV, W - pad - DP(8), y + DP(10), DP(12), C_DIM);
+            hit_add(pad, y - DP(6), W - pad, y + DP(26), H_PLLINE, 0, 0);
+            y += DP(30);
+        }
     }
     if (pods_mode && pod_view) {         /* back to the shows, and the show */
         box(pad, y, W - pad, y + DP(44), DP(12), C_SURF, 255);
@@ -3390,8 +3403,8 @@ static void draw_music(void)
         hit_add(pad, y, W - pad - DP(48), y + DP(44), H_PODBACK, 0, 0);
         y += DP(52);
         if (npod_eps && sel_mode) sel_bar(&y, "Episodes");
-        else if (npod_eps) {     /* a search in the episodes, and Select */
-            int x1 = W - pad - select_button(W - pad, y, DP(40));
+        else if (npod_eps) {     /* a search in the episodes */
+            int x1 = W - pad;
             box(pad, y, x1, y + DP(40), DP(12), C_SURF, 255);
             icon(IC_SEARCH, pad + DP(22), y + DP(20), DP(16), C_DIM);
             text(pad + DP(42), y + DP(11), ep_filter[0] ? ep_filter : "Search the episodes", 0, 15, ep_filter[0] ? C_TEXT : C_DIM, x1 - pad - DP(84));
@@ -3407,8 +3420,10 @@ static void draw_music(void)
         sel_bar(&y, "Stations");
     } else if (mtab == 5 && sel_mode) {
         sel_bar(&y, "Songs");
+    } else if (mtab == 2 && sel_mode) {
+        sel_bar(&y, "Favourites");
     } else if (mtab != 2) {       /* the search box (and Select, for stations) */
-        int sx1 = (mtab == 1 && nstations && !radio_th) || (mtab == 5 && lib.n) ? W - pad - select_button(W - pad, y, DP(44)) : W - pad;
+        int sx1 = W - pad;
         int has = LIBT ? pick_filter[0] != 0 : mtab == 0 ? filter[0] != 0 : mtab == 1 ? (radio_what[0] && !radio_th) : (pod_what[0] && !pod_th);
         const char *shown = LIBT ? (pick_filter[0] ? pick_filter : "Search your music") :
                             mtab == 0 ? (filter[0] ? filter : "Search the playlist") :
@@ -3440,7 +3455,9 @@ static void draw_music(void)
     {
         int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1, n = list_count(), row = 0;
         int more = !(pods_mode && !pod_view) && !picking;    /* shows open on a tap, picks tick: no ... */
-        int tx = pad + DP(46), tw = W - pad - tx - (more ? DP(40) : DP(22));
+        int tick = mtab == 5 || mtab == 1 || mtab == 2 || (pods_mode && pod_view);    /* a tick box first */
+        int sh = tick ? DP(40) : 0;      /* the square and star after it */
+        int tx = pad + DP(46) + sh, tw = W - pad - tx - (more ? DP(40) : DP(22));
         static const unsigned char tiles[5][3] = { {0x4C,0xD4,0xEA}, {0x55,0x78,0xEA}, {0x96,0x4E,0xE2}, {0xDC,0x4A,0xCC}, {0xFF,0x48,0x98} };
         R.cx0 = 0; R.cy0 = ly0; R.cx1 = W; R.cy1 = ly1;
         hit_add(0, ly0, W, ly1, H_SCROLL, idx, 1);
@@ -3458,8 +3475,8 @@ static void draw_music(void)
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 26), 255);
             /* a small coloured square, and the star under it: one tap and
                it's a favourite */
-            if (picking) {      /* a tick box: on, the song goes onto the playlist */
-                int on = picked && picked[k], cy = ry + rowh / 2;
+            if (picking || tick) {      /* a tick box: on, the row goes onto the playlist */
+                int on = sel_mode && picked && k < picked_cap && picked[k], cy = ry + rowh / 2;
                 if (on) {
                     box(pad + DP(4), cy - DP(14), pad + DP(32), cy + DP(14), DP(7), C_ACC, 255);
                     icon(IC_CHECK, pad + DP(18), cy, DP(18), C_ONACC);
@@ -3467,13 +3484,15 @@ static void draw_music(void)
                     box(pad + DP(4), cy - DP(14), pad + DP(32), cy + DP(14), DP(7), C_DIM, 255);
                     box(pad + DP(6), cy - DP(12), pad + DP(30), cy + DP(12), DP(5), C_BG, 255);
                 }
-            } else {
+                if (!picking) hit_add(pad - DP(8), hy0, pad + DP(38), hy1, H_TICK, k, 0);
+            }
+            if (!picking || tick) {
             if (mtab == 0) sprintf(mark, "%d", k + 1);
             else strcpy(mark, mtab == 1 ? "R" : mtab == 3 ? (pod_view ? "\xbb" : "P") : "\xa4");
-            box(pad + DP(4), ry + DP(7), pad + DP(32), ry + DP(29), DP(6), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
-            text_c(pad + DP(4), pad + DP(32), ry + DP(18), mark, 1, k + 1 >= 100 && mtab == 0 ? 9 : 11, C_BG);
-            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + DP(18), ry + DP(45), DP(20), RGB(0xFF, 0xD1, 0x66));
-            hit_add(pad - DP(8), ry + DP(31) > hy0 ? ry + DP(31) : hy0, pad + DP(44), hy1, H_ROWSTAR, k, 0);
+            box(pad + sh + DP(4), ry + DP(7), pad + sh + DP(32), ry + DP(29), DP(6), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
+            text_c(pad + sh + DP(4), pad + sh + DP(32), ry + DP(18), mark, 1, k + 1 >= 100 && mtab == 0 ? 9 : 11, C_BG);
+            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + sh + DP(18), ry + DP(45), DP(20), RGB(0xFF, 0xD1, 0x66));
+            hit_add(pad + (sh ? sh - DP(2) : -DP(8)), ry + DP(31) > hy0 ? ry + DP(31) : hy0, pad + sh + DP(44), hy1, H_ROWSTAR, k, 0);
             }
             nm = row_name(k);
             sub[0] = 0;
@@ -3532,8 +3551,8 @@ static void draw_music(void)
             } else if (more) {
                 icon(IC_DOTS, W - pad - DP(14), ry + rowh / 2, DP(18), C_DIM);
                 hit_add(W - pad - DP(40), hy0, W, hy1, H_ROWMORE, k, 0);
-                hit_add(pad + DP(44), hy0, W - pad - DP(40), hy1, H_ROW, k, 0);
-                hit_add(pad - DP(8), hy0, pad + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
+                hit_add(pad + sh + DP(44), hy0, W - pad - DP(40), hy1, H_ROW, k, 0);
+                hit_add(pad + (sh ? sh - DP(2) : -DP(8)), hy0, pad + sh + DP(44), ry + DP(31) > hy0 ? ry + DP(31) : hy0, H_ROW, k, 0);
             } else {
                 icon(IC_CHEV, W - pad - DP(10), ry + rowh / 2, DP(14), C_DIM);
                 hit_add(pad + DP(44), hy0, W, hy1, H_ROW, k, 0);
@@ -3876,6 +3895,12 @@ static void tap(const struct Hit *h, int x, int y)
         sel_reset(list_count());
         sel_mode = 1;
         break;
+    case H_TICK:        /* a row's tick box: starts ticking, the last one off ends it */
+        if (!sel_mode) { sel_reset(list_count()); sel_mode = 1; }
+        pick_toggle(h->arg);
+        if (!npicked && mtab != 4) sel_end();
+        break;
+    case H_PLLINE: sel_end(); mtab = 0; break;
     case H_PODBACK: pod_view = 0; sel_end(); break;
     case H_PLACT:
         if (h->arg == 0) {

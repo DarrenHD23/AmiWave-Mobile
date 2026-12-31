@@ -28,9 +28,10 @@ The tab bar at the bottom has five screens:
   them and tap one to play it.
 - **Music**: Device (all the music on this phone), Podcasts, Radio and
   Favourites, each with a search box. Tap a row to play it, the star at its
-  left for the favourites, ⋯ for more. *Select* (Device, Radio, a show's
-  episodes) puts tick boxes on the rows: tick some, then *Add* puts them in
-  the playlist playing now, a saved playlist, or a new one.
+  left for the favourites, ⋯ for more. Tick boxes at the left (Device, Radio, Favourites, a show's
+  episodes): tick some, then *Add* puts them in the playlist loaded now
+  (its name shows under the buttons; tap it for the Playlist), a saved
+  playlist, or a new one.
 - **Radio**: Music's Radio tab: search the radio-browser.info directory of
   40,000 stations.
 - **Playlist**: what's playing, in order, with its own search. *Save* keeps
