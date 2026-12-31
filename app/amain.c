@@ -3391,7 +3391,7 @@ static void device_scan(void)
 static void draw_music(void)
 {
     static const char *const segs[4] = { "Device", "Podcasts", "Radio", "Favourites" };
-    int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = mtab == 3 && pod_view ? DP(84) : DP(64), sc;
+    int pad = DP(16) + inset_side, y = inset_top + DP(16), i, k, rowh = mtab == 3 && !pod_view ? DP(64) : DP(82), sc;
     int bottom = H - tabbar_h(), mini = app.cur >= 0 && app.cur < pl.n;
     int sw = (W - 2 * pad - DP(8)) / 4, ly0, ly1, total = 0;
     int idx = LIBT ? MS(5) : mtab == 3 ? MS(3 + pod_view) : MS(mtab), pods_mode = mtab == 3, picking = mtab == 4 || sel_mode;
@@ -3583,7 +3583,7 @@ static void draw_music(void)
                     struct Prog *pg = prog_find(loc);
                     int pm = prog_pm(loc);
                     int sy = DP(33);
-                    if (eps) sy = text2(tx, ry + DP(8), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw, DP(21)) == 2 ? DP(54) : DP(33);
+                    if (rowh > DP(64)) sy = text2(tx, ry + DP(8), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw, DP(21)) == 2 ? DP(54) : DP(33);
                     else text(tx, ry + DP(10), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
                     if (pg && pg->fin) {
                         rgb_t g = RGB(0x4C, 0xD9, 0x7B);
