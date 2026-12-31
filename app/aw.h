@@ -160,6 +160,9 @@ const char *aw_base_dir(void);
 int aw_android_has_audio_permission(void);
 void aw_android_background(void);
 void aw_android_bar_colors(unsigned nav, unsigned status);
+void aw_android_media_update(const char *title, const char *artist, int state, long dur_ms, long pos_ms);
+void aw_android_media_art(const uint32_t *px, int size);
+long long aw_android_media_poll(void);
 int aw_android_list_audio(void (*add)(const char *uri, const char *name));
 SDL_RWops *aw_android_open(const char *uri);
 #endif

@@ -69,7 +69,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list, radio_list, rgenre;
+    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list, radio_list, rgenre, light;
     char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
@@ -209,10 +209,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "radiolist=%d\nrgenre=%d\npodlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "light=%d\nradiolist=%d\nrgenre=%d\npodlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.radio_list, app.rgenre, app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.light, app.radio_list, app.rgenre, app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -256,6 +256,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "metal")) app.metal = atoi(v);
             else if (!strcmp(p, "podlist")) app.pod_list = atoi(v);
             else if (!strcmp(p, "radiolist")) app.radio_list = atoi(v);
+            else if (!strcmp(p, "light")) app.light = atoi(v);
             else if (!strcmp(p, "rgenre")) app.rgenre = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
@@ -2344,6 +2345,7 @@ static struct RBuf R;
 /* ---- colours ------------------------------------------------------------ */
 
 static rgb_t C_BG, C_SURF, C_SURF2, C_LINE, C_TEXT, C_DIM, C_ACC, C_ACC2, C_ONACC;
+static rgb_t C_HI, C_CUR, C_STAR;        /* away from the background (white / black); a playing row's title */
 
 static rgb_t mixc(rgb_t a, rgb_t b, int k)      /* k/256 of b */
 {
@@ -2359,15 +2361,31 @@ static void set_colours(void)
 {
     const struct Theme *t = &themes[app.theme];
     C_BG = mixc(trgb(t->bg[0]), 0, 40);
-    C_SURF = mixc(C_BG, 0xFFFFFF, 14);
-    C_SURF2 = mixc(C_BG, 0xFFFFFF, 26);
-    C_LINE = mixc(C_BG, 0xFFFFFF, 34);
+    C_SURF = mixc(C_BG, C_HI, 14);
+    C_SURF2 = mixc(C_BG, C_HI, 26);
+    C_LINE = mixc(C_BG, C_HI, 34);
     C_TEXT = RGB(0xF2, 0xF0, 0xFA);
     C_DIM = RGB(0x9C, 0x97, 0xB6);
     C_ACC = trgb(t->grad[4]);
     C_ACC2 = trgb(t->grad[0]);
     if (app.theme == 3) C_ACC = trgb(t->grad[2]);           /* Amiga: orange */
     C_ONACC = RGB(0x14, 0x08, 0x10);
+    C_HI = 0xFFFFFF;
+    C_CUR = mixc(C_ACC, 0xFFFFFF, 90);
+    C_STAR = RGB(0xFF, 0xD1, 0x66);
+    if (app.light) {
+        C_STAR = RGB(0xE0, 0x9A, 0x00);        /* daytime: near white, a hint of the colours; dark text */
+        C_BG = mixc(RGB(0xF6, 0xF5, 0xFA), trgb(t->bg[1]), 10);
+        C_SURF = mixc(C_BG, 0x000000, 14);
+        C_SURF2 = mixc(C_BG, 0x000000, 28);
+        C_LINE = mixc(C_BG, 0x000000, 40);
+        C_TEXT = RGB(0x18, 0x16, 0x22);
+        C_DIM = RGB(0x5E, 0x5A, 0x72);
+        C_ACC = mixc(C_ACC, 0x000000, 40);      /* a little deeper, to read on white */
+        C_ACC2 = mixc(C_ACC2, 0x000000, 70);
+        C_HI = 0x000000;
+        C_CUR = mixc(C_ACC, 0x000000, 60);
+    }
 }
 
 /* ---- fonts and text ------------------------------------------------------- */
@@ -2679,7 +2697,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_LIGHT, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -3281,7 +3299,7 @@ static void draw_tabbar(void)
     if (app.metal) {    /* a brushed steel bar, darker than the buttons, tinted a little */
         metal_box_lit(0, y0, W, H, 0, C_ACC, 30, 120);
     } else {
-        box(0, y0, W, H, 0, mixc(C_BG, 0xFFFFFF, 10), 255);
+        box(0, y0, W, H, 0, mixc(C_BG, C_HI, 10), 255);
         box(0, y0, W, y0 + 1, 0, C_LINE, 255);
     }
     for (i = 0; i < 5; i++) {
@@ -3410,7 +3428,7 @@ static void draw_player_info(int x0, int x1, int *y)
     now_texts(&title, &artist);
     text(x0, *y, title, 1, 24, C_TEXT, x1 - x0);
     *y += DP(32);
-    text(x0, *y, artist, 0, 15, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : RGB(0xB9, 0xB4, 0xD0), x1 - x0);
+    text(x0, *y, artist, 0, 15, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0);
     *y += DP(26);
     if (ps.state == PS_PLAYING || ps.state == PS_PAUSED) {
         if (ps.stream) chip(&cx, *y, "LIVE");
@@ -3431,17 +3449,17 @@ static void draw_seek(int x0, int x1, int *y)
         unsigned long el = (seeking || seek_show > 0) && ps.duration_ms ? ps.duration_ms * (unsigned long)seek_pm / 1000 : ps.elapsed_ms;
         fmt_time(e, el);
         if (ps.duration_ms && !ps.stream) fmt_time(d, ps.duration_ms); else strcpy(d, ps.stream ? "LIVE" : "");
-        text(x0, *y + DP(24), e, 0, 13, RGB(0xB9, 0xB4, 0xD0), 0);
-        text(x1 - textw(d, 0, 13), *y + DP(24), d, 0, 13, RGB(0xB9, 0xB4, 0xD0), 0);
+        text(x0, *y + DP(24), e, 0, 13, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), 0);
+        text(x1 - textw(d, 0, 13), *y + DP(24), d, 0, 13, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), 0);
     }
     *y += DP(46);
 }
 
 static void draw_volume(int x0, int x1, int cy)
 {
-    icon(IC_VOL, x0 + DP(11), cy, DP(22), RGB(0xB9, 0xB4, 0xD0));
+    icon(IC_VOL, x0 + DP(11), cy, DP(22), (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)));
     slider(x0 + DP(36), x1 - DP(52), cy, app.volume * 1000 / 64, C_ACC2, DP(4), DP(9), H_VOL);
-    icon(fav_now() ? IC_STAR : IC_STAR_O, x1 - DP(20), cy, DP(24), RGB(0xFF, 0xD1, 0x66));
+    icon(fav_now() ? IC_STAR : IC_STAR_O, x1 - DP(20), cy, DP(24), C_STAR);
     hit_add(x1 - DP(44), cy - DP(22), x1, cy + DP(22), H_FAV, 0, 0);
 }
 
@@ -3460,7 +3478,7 @@ static void art_toggle(int x1, int cy)
 {
     const char *l = app.show_art ? "Visualiser" : "Cover";
     int w = textw(l, 1, 13) + DP(28);
-    box(x1 - w, cy - DP(16), x1, cy + DP(16), DP(16), mixc(C_BG, 0xFFFFFF, 40), 255);
+    box(x1 - w, cy - DP(16), x1, cy + DP(16), DP(16), mixc(C_BG, C_HI, 40), 255);
     text_c(x1 - w, x1, cy, l, 1, 13, C_TEXT);
     hit_add(x1 - w - DP(6), cy - DP(22), x1 + DP(6), cy + DP(22), H_ARTTOG, 0, 0);
 }
@@ -3500,7 +3518,7 @@ static void dl_button(int cx, int cy, const char *url)
         box(cx - r, cy - r, cx + r, cy + r, r, mixc(C_BG, C_ACC, 70), 255);
         if (q == 0) {       /* a bar under it: how far */
             int w = 2 * r * dl_pct / 100;
-            box(cx - r, cy + r + DP(3), cx + r, cy + r + DP(6), DP(1), mixc(C_BG, 0xFFFFFF, 40), 255);
+            box(cx - r, cy + r + DP(3), cx + r, cy + r + DP(6), DP(1), mixc(C_BG, C_HI, 40), 255);
             box(cx - r, cy + r + DP(3), cx - r + (w > DP(2) ? w : DP(2)), cy + r + DP(6), DP(1), C_ACC, 255);
         }
         c = C_ACC;
@@ -3636,9 +3654,9 @@ static void draw_player_episodes(int src, int now)
             if (ry + rowh < ly0 || ry > ly1) continue;
             if (cur) box(0, ry, W, ry + rowh, 0, mixc(C_BG, C_ACC, 30), 255);
             /* the star (the favourites) on the left; the one playing: its sign under it */
-            icon(pl_find(&favs, sp_url(src, i)) >= 0 ? IC_STAR : IC_STAR_O, x0 + DP(9), ry + DP(17), DP(18), RGB(0xFF, 0xD1, 0x66));
+            icon(pl_find(&favs, sp_url(src, i)) >= 0 ? IC_STAR : IC_STAR_O, x0 + DP(9), ry + DP(17), DP(18), C_STAR);
             if (cur) icon(is_playing() ? IC_BARS : IC_PLAY, x0 + DP(9), ry + DP(47), DP(14), C_ACC);
-            sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, x1 - x0 - DP(70), DP(20)) == 2 ? DP(20) : 0;
+            sy = text2(x0 + DP(30), ry + DP(6), sp_title(src, i), 1, 15, cur ? C_CUR : C_TEXT, x1 - x0 - DP(70), DP(20)) == 2 ? DP(20) : 0;
             if (aw_strnicmp(sp_url(src, i), "http", 4) == 0 && prog_find(sp_url(src, i))) dl_button(x1 - DP(14), ry + rowh / 2, sp_url(src, i));
             pg = prog_find(sp_url(src, i));
             pm = prog_pm(sp_url(src, i));
@@ -3653,7 +3671,7 @@ static void draw_player_episodes(int src, int now)
                 text(x0 + DP(30), ry + sy + DP(29), sub, 0, 12, C_DIM, x1 - x0 - DP(30));
                 if (pm > 0) {
                     int bx0 = x0 + DP(30), bw = (x1 - bx0) * 7 / 10, by = ry + sy + DP(48);
-                    box(bx0, by, bx0 + bw, by + DP(4), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
+                    box(bx0, by, bx0 + bw, by + DP(4), DP(2), mixc(C_BG, C_HI, 30), 255);
                     box(bx0, by, bx0 + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                 }
             }
@@ -3698,7 +3716,7 @@ static void draw_player(void)
             draw_art((x0 + x1) / 2 - side / 2, y, side, DP(20));
         } else {
             box(x0 - DP(4), y, x1 + DP(4), y + vh, DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
-            text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), x1 - x0 - DP(60));
+            text(x0 + DP(10), y + DP(10), style_name(app.mode), 1, 12, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0 - DP(60));
             draw_vis(app.mode, x0 + DP(8), y + DP(34), x1 - x0 - DP(8), vh - DP(44));
         }
         hit_add(x0, y, x1, y + vh, H_VIS, 0, 1);
@@ -3721,7 +3739,7 @@ static void draw_player(void)
             draw_art(x0 + (mid - DP(10) - x0 - side) / 2, inset_top + DP(12), side, DP(20));
         } else {
             box(x0, inset_top + DP(12), mid - DP(10), bottom - DP(12), DP(20), mixc(C_BG, trgb(themes[app.theme].bg[1]), 120), 255);
-            text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, RGB(0xB9, 0xB4, 0xD0), mid - x0);
+            text(x0 + DP(12), inset_top + DP(22), style_name(app.mode), 1, 12, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), mid - x0);
             draw_vis(app.mode, x0 + DP(10), inset_top + DP(44), mid - x0 - DP(30), bottom - inset_top - DP(66));
         }
         if (art_img) art_toggle(x1, inset_top + DP(24));
@@ -3739,7 +3757,7 @@ static void draw_player(void)
                 const char *title, *artist;
                 now_texts(&title, &artist);
                 text(x0, ry, title, 1, 20, C_TEXT, x1 - x0 - DP(90));
-                text(x0, ry + DP(28), artist, 0, 14, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : RGB(0xB9, 0xB4, 0xD0), x1 - x0);
+                text(x0, ry + DP(28), artist, 0, 14, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0);
             }
             draw_seek(x0, x1, &seek_y);
             transport(x0, x1, t_cy, big);
@@ -3879,7 +3897,7 @@ static int draw_show_tiles(int pad, int ly0, int ly1, int sc, int n)
         }
         /* the star, on a dark disc at the corner */
         box(x + tw - DP(32), y + DP(4), x + tw - DP(4), y + DP(32), DP(14), 0x000000, 150);
-        icon(row_starred(k) ? IC_STAR : IC_STAR_O, x + tw - DP(18), y + DP(18), DP(16), RGB(0xFF, 0xD1, 0x66));
+        icon(row_starred(k) ? IC_STAR : IC_STAR_O, x + tw - DP(18), y + DP(18), DP(16), C_STAR);
         text2(x + DP(2), y + tw + DP(6), row_name(k), 1, 13, C_TEXT, tw - DP(4), DP(18));
         hit_add(x, hy0, x + tw, hy1, H_ROW, k, 0);
         if (y + DP(40) > ly0) hit_add(x + tw - DP(40), y > ly0 ? y : ly0, x + tw, y + DP(40), H_ROWSTAR, k, 0);
@@ -3987,7 +4005,7 @@ static void draw_music(void)
         for (i = 0; i < 4; i++) {
             int x0 = pad + DP(4) + i * sw, on = seg_tab[i] == mtab;
             if (on) box(x0, y + DP(4), x0 + sw, y + DP(44), DP(10), C_SURF2, 255);
-            text_c(x0 + DP(2), x0 + sw - DP(2), y + DP(24), segs[i], 1, 14, on ? 0xFFFFFF : C_DIM);
+            text_c(x0 + DP(2), x0 + sw - DP(2), y + DP(24), segs[i], 1, 14, on ? C_TEXT : C_DIM);
             hit_add(x0, y, x0 + sw, y + DP(48), H_SEG, seg_tab[i], 0);
         }
         y += DP(58);
@@ -4009,7 +4027,7 @@ static void draw_music(void)
         text(pad + DP(36), y + DP(12), pod_show, 1, 16, C_TEXT, W - 2 * pad - DP(90));
         {
             int st = pl_find(&pods, pod_feed) >= 0;
-            icon(st ? IC_STAR : IC_STAR_O, W - pad - DP(24), y + DP(22), DP(22), RGB(0xFF, 0xD1, 0x66));
+            icon(st ? IC_STAR : IC_STAR_O, W - pad - DP(24), y + DP(22), DP(22), C_STAR);
             hit_add(W - pad - DP(48), y, W - pad, y + DP(44), H_PODSTAR, 0, 0);
         }
         hit_add(pad, y, W - pad - DP(48), y + DP(44), H_PODBACK, 0, 0);
@@ -4081,7 +4099,7 @@ static void draw_music(void)
             char g[80];
             disc_fetch(0);
             snprintf(g, sizeof(g), "%s", genres[disc_genre_i].name);
-            icon(IC_STAR, pad + DP(10), y + DP(10), DP(15), RGB(0xFF, 0xD1, 0x66));
+            icon(IC_STAR, pad + DP(10), y + DP(10), DP(15), C_STAR);
             text(pad + DP(24), y + DP(1), "Top podcasts:", 1, 13, C_DIM, 0);
             text(pad + DP(30) + textw("Top podcasts:", 1, 13), y + DP(1), g, 1, 13, C_ACC, 0);
             icon(IC_CHEV, pad + DP(42) + textw("Top podcasts:", 1, 13) + textw(g, 1, 13), y + DP(10), DP(11), C_ACC);
@@ -4176,14 +4194,14 @@ static void draw_music(void)
             }
             if (eps) {      /* the download button; the star on the right, over the ... */
                 dl_button(W - pad - DP(54), ry + rowh / 2, pod_eps[k].url);
-                icon(row_starred(k) ? IC_STAR : IC_STAR_O, W - pad - DP(14), ry + DP(22), DP(20), RGB(0xFF, 0xD1, 0x66));
+                icon(row_starred(k) ? IC_STAR : IC_STAR_O, W - pad - DP(14), ry + DP(22), DP(20), C_STAR);
                 hit_add(W - pad - DP(40), hy0, W, ry + DP(40) > hy0 ? ry + DP(40) : hy0, H_ROWSTAR, k, 0);
             } else if (!picking || tick) {
             if (mtab == 0) sprintf(mark, "%d", k + 1);
             else strcpy(mark, mtab == 1 ? "R" : mtab == 3 ? (pod_view ? "\xbb" : "P") : "\xa4");
             box(pad + sh + DP(4), ry + DP(7), pad + sh + DP(32), ry + DP(29), DP(6), RGB(tiles[k % 5][0], tiles[k % 5][1], tiles[k % 5][2]), 255);
             text_c(pad + sh + DP(4), pad + sh + DP(32), ry + DP(18), mark, 1, k + 1 >= 100 && mtab == 0 ? 9 : 11, C_BG);
-            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + sh + DP(18), ry + DP(45), DP(20), RGB(0xFF, 0xD1, 0x66));
+            icon(row_starred(k) ? IC_STAR : IC_STAR_O, pad + sh + DP(18), ry + DP(45), DP(20), C_STAR);
             hit_add(pad + (sh ? sh - DP(2) : -DP(8)), ry + DP(31) > hy0 ? ry + DP(31) : hy0, pad + sh + DP(44), hy1, H_ROWSTAR, k, 0);
             }
             nm = row_name(k);
@@ -4223,8 +4241,8 @@ static void draw_music(void)
                     struct Prog *pg = prog_find(loc);
                     int pm = prog_pm(loc);
                     int sy = DP(33);
-                    if (rowh > DP(64)) sy = text2(tx, ry + DP(8), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw, DP(21)) == 2 ? DP(54) : DP(33);
-                    else text(tx, ry + DP(10), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
+                    if (rowh > DP(64)) sy = text2(tx, ry + DP(8), top, 1, 16, cur ? C_CUR : C_TEXT, tw, DP(21)) == 2 ? DP(54) : DP(33);
+                    else text(tx, ry + DP(10), top, 1, 16, cur ? C_CUR : C_TEXT, tw);
                     if (pg && pg->fin) {
                         rgb_t g = RGB(0x4C, 0xD9, 0x7B);
                         icon(IC_CHECK, tx + DP(7), ry + sy + DP(8), DP(14), g);
@@ -4234,7 +4252,7 @@ static void draw_music(void)
                         text(tx, ry + sy, sub, 0, 13, C_DIM, tw);
                         if (pm > 0) {
                             int bw = tw * 7 / 10, by = ry + sy + DP(20);
-                            box(tx, by, tx + bw, by + DP(4), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
+                            box(tx, by, tx + bw, by + DP(4), DP(2), mixc(C_BG, C_HI, 30), 255);
                             box(tx, by, tx + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), by + DP(4), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
                         }
                     }
@@ -4282,7 +4300,7 @@ static void draw_music(void)
         fmt_time(e, ps.elapsed_ms);
         if (ps.duration_ms && !ps.stream) { fmt_time(d, ps.duration_ms); snprintf(tm, sizeof(tm), "%s / %s", e, d); }
         else snprintf(tm, sizeof(tm), "%s", ps.state == PS_STOPPED ? "Stopped" : e);
-        text(px0 + DP(64), my0 + DP(34), tm, 0, 13, RGB(0xB9, 0xB4, 0xD0), px1 - px0 - DP(130));
+        text(px0 + DP(64), my0 + DP(34), tm, 0, 13, (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), px1 - px0 - DP(130));
         hit_add(px0, my0, px1 - DP(60), my1, H_MINI, 0, 0);
         button_disc(px1 - DP(34), (my0 + my1) / 2, DP(24), C_ACC, C_ACC, 190);
         icon(is_playing() ? (ps.stream ? IC_STOP : IC_PAUSE) : IC_PLAY, px1 - DP(34) + (is_playing() ? 0 : DP(2)), (my0 + my1) / 2, DP(20), C_ONACC);
@@ -4346,6 +4364,21 @@ static void draw_settings(void)
     hit_add(0, ly0, W, ly1, H_SCROLL, SCR_SETTINGS, 1);
     y = ly0 - sc;
 
+    /* light (daytime) or dark */
+    box(x0, y, x1, y + DP(60), DP(16), C_SURF, 255);
+    text(x0 + in, y + DP(20), "Appearance", 0, 16, C_TEXT, 0);
+    {
+        static const char *const m[2] = { "Dark", "Light" };
+        int bw = DP(84), k;
+        for (k = 0; k < 2; k++) {
+            int bx1 = x1 - in - (1 - k) * (bw + DP(6)), bx0 = bx1 - bw, on = app.light == k;
+            box(bx0, y + DP(12), bx1, y + DP(48), DP(18), on ? C_ACC : C_SURF2, 255);
+            text_c(bx0, bx1, y + DP(30), m[k], 1, 14, on ? C_ONACC : C_TEXT);
+            hit_add(bx0, y + DP(6), bx1, y + DP(54), H_LIGHT, k, 0);
+        }
+    }
+    y += DP(72);
+
     /* colours */
     box(x0, y, x1, y + DP(118), DP(16), C_SURF, 255);
     text(x0 + in, y + DP(14), "COLOURS", 1, 12, C_DIM, 0);
@@ -4353,12 +4386,12 @@ static void draw_settings(void)
         int sw = (x1 - x0 - 2 * in - 3 * DP(8)) / 4;
         for (i = 0; i < NTHEMES; i++) {
             int sx = x0 + in + i * (sw + DP(8)), sy = y + DP(38), k;
-            if (i == app.theme) box(sx - DP(3), sy - DP(3), sx + sw + DP(3), sy + DP(47), DP(14), 0xFFFFFF, 255);
+            if (i == app.theme) box(sx - DP(3), sy - DP(3), sx + sw + DP(3), sy + DP(47), DP(14), C_TEXT, 255);
             for (k = 0; k < 5; k++) {       /* the theme's five colours as a strip */
                 int a = sx + k * sw / 5, b = sx + (k + 1) * sw / 5;
                 rg_rect(&R, a, sy, b - 1, sy + DP(44) - 1, trgb(themes[i].grad[k]), 255);
             }
-            text_c(sx, sx + sw, sy + DP(60), themes[i].name, 1, 12, i == app.theme ? 0xFFFFFF : C_DIM);
+            text_c(sx, sx + sw, sy + DP(60), themes[i].name, 1, 12, i == app.theme ? C_TEXT : C_DIM);
             hit_add(sx, sy, sx + sw, sy + DP(70), H_THEME, i, 0);
         }
     }
@@ -4380,7 +4413,7 @@ static void draw_settings(void)
             int w = textw(eq_name[i], 1, 13) + DP(24);
             if (cx + w > x1 - in) { cx = x0 + in; cy += DP(40); }
             box(cx, cy, cx + w, cy + DP(34), DP(17), i == app.eq_p && app.eq_on ? C_ACC2 : C_SURF2, 255);
-            text_c(cx, cx + w, cy + DP(17), eq_name[i], 1, 13, i == app.eq_p && app.eq_on ? RGB(6, 32, 42) : RGB(0xC9, 0xC6, 0xDA));
+            text_c(cx, cx + w, cy + DP(17), eq_name[i], 1, 13, i == app.eq_p && app.eq_on ? (app.light ? 0xFFFFFF : RGB(6, 32, 42)) : C_TEXT);
             hit_add(cx, cy, cx + w, cy + DP(34), H_EQP, i, 0);
             cx += w + DP(6);
         }
@@ -4451,7 +4484,7 @@ static void draw_toast(void)
     {
         int w = textw(s, 1, 14) + DP(32), y1 = H - tabbar_h() - DP(12);
         if (w > W - DP(32)) w = W - DP(32);
-        box((W - w) / 2, y1 - DP(40), (W + w) / 2, y1, DP(20), mixc(C_SURF2, 0xFFFFFF, 30), 245);
+        box((W - w) / 2, y1 - DP(40), (W + w) / 2, y1, DP(20), mixc(C_SURF2, C_HI, 30), 245);
         text_c((W - w) / 2 + DP(12), (W + w) / 2 - DP(12), y1 - DP(20), s, 1, 14, C_TEXT);
     }
 }
@@ -4552,6 +4585,53 @@ static void vis_step(int dir)
     seen++;
     set_style(app.mode + dir);
 }
+
+#ifdef __ANDROID__
+/* Android's notification and lock screen: what's on, when it changes; and
+   their buttons (and headphones', a car's) back here */
+static void media_sync(void)
+{
+    static char last_t[AW_STR], last_a[AW_STR];
+    static int last_state = -1;
+    static long last_dur = -1, last_pos;
+    static unsigned long last_t_ms;
+    static const uint32_t *last_art = (const uint32_t *)1;
+    const char *title, *artist;
+    int state = ps.state == PS_PLAYING ? 1 : ps.state == PS_PAUSED ? 2 :
+                ps.state == PS_CONNECTING || ps.state == PS_BUFFERING ? 3 : ps.state == PS_STOPPED ? 0 : 2;
+    long dur = ps.stream ? 0 : (long)ps.duration_ms, pos = (long)ps.elapsed_ms, expect;
+    long long c;
+    unsigned long now = SDL_GetTicks();
+    if (app.cur < 0 && state != 0) state = 0;
+    now_texts(&title, &artist);
+    expect = last_pos + (last_state == 1 ? (long)(now - last_t_ms) : 0);
+    if (art_img != last_art) {      /* the cover first, so the update shows it */
+        last_art = art_img;
+        aw_android_media_art(art_img, ART_SIZE);
+    }
+    if (state != last_state || dur != last_dur || strcmp(title, last_t) || strcmp(artist, last_a) ||
+        (dur > 0 && labs(pos - expect) > 3000)) {
+        aw_strlcpy(last_t, title, sizeof(last_t));
+        aw_strlcpy(last_a, artist, sizeof(last_a));
+        last_state = state;
+        last_dur = dur;
+        aw_android_media_update(title, artist, state, dur, pos);
+        last_pos = pos;
+        last_t_ms = now;
+    } else if (state == 1 && now - last_t_ms > 10000) { last_pos = pos; last_t_ms = now; }
+    while ((c = aw_android_media_poll()) != 0) {
+        int cmd = (int)(c & 255);
+        long arg = (long)(c >> 8);
+        if (cmd == 1 && !is_playing()) play_pause();        /* play */
+        else if (cmd == 2 && is_playing()) play_pause();    /* pause */
+        else if (cmd == 7) play_pause();
+        else if (cmd == 3) next_track(1);
+        else if (cmd == 4) next_track(-1);
+        else if (cmd == 5) { if (is_playing()) play_pause(); }      /* swiped away / stop: a pause */
+        else if (cmd == 6 && ps.seekable && ps.duration_ms) player_seek_ms(arg, ps.duration_ms);
+    }
+}
+#endif
 
 static void tap(const struct Hit *h, int x, int y)
 {
@@ -4685,6 +4765,7 @@ static void tap(const struct Hit *h, int x, int y)
     case H_MINIPLAY: play_pause(); break;
     case H_VISCARD: set_style(h->arg); break;
     case H_THEME: app.theme = h->arg; set_colours(); break;
+    case H_LIGHT: app.light = h->arg; set_colours(); prefs_save(); break;
     case H_EQON: app.eq_on = !app.eq_on; eq_send(); break;
     case H_EQP:
         app.eq_p = h->arg;
@@ -4861,8 +4942,9 @@ static void render_frame(void)
 #ifdef __ANDROID__
     {   /* Android's own bars in matching colours (no grey band under ours) */
         static unsigned last = 1;
-        unsigned nav = app.metal ? mixc(RGB(0x34, 0x34, 0x3A), C_ACC, 14) : mixc(C_BG, 0xFFFFFF, 10);
-        if (nav != last) { aw_android_bar_colors(nav, C_BG); last = nav; }
+        unsigned nav = app.metal ? mixc(RGB(0x34, 0x34, 0x3A), C_ACC, 14) : mixc(C_BG, C_HI, 10);
+        static unsigned last_bg = 1;
+        if (nav != last || C_BG != last_bg) { aw_android_bar_colors(nav, C_BG); last = nav; last_bg = C_BG; }
     }
 #endif
     switch (screen) {
@@ -5081,12 +5163,15 @@ int main(int argc, char **argv)
             }
             title_update();
             prog_tick();
+            art_poll();             /* (in the background too: the notification's cover) */
+#ifdef __ANDROID__
+            media_sync();
+#endif
             if (!in_background) {
                 update_vis();
                 radio_poll();
                 pod_poll();
                 th_poll();
-                art_poll();
                 dl_poll();
                 scroll_fling();
                 render_frame();

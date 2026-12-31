@@ -57,6 +57,68 @@ void aw_android_bar_colors(unsigned nav, unsigned status)
     (*env)->DeleteLocalRef(env, act);
 }
 
+/* what's playing, for the notification, the lock screen and Bluetooth
+   (AwMedia); Latin-1 text. state: 0 stopped, 1 playing, 2 paused, 3 connecting */
+void aw_android_media_update(const char *title, const char *artist, int state, long dur_ms, long pos_ms)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    char t8[700], a8[700];
+    jstring jt, ja;
+    if (!c) return;
+    aw_latin1_to_utf8(t8, title ? title : "", sizeof(t8));
+    aw_latin1_to_utf8(a8, artist ? artist : "", sizeof(a8));
+    jt = (*env)->NewStringUTF(env, t8);
+    ja = (*env)->NewStringUTF(env, a8);
+    m = (*env)->GetStaticMethodID(env, c, "mediaUpdate", "(Ljava/lang/String;Ljava/lang/String;IJJ)V");
+    if (m && jt && ja) (*env)->CallStaticVoidMethod(env, c, m, jt, ja, (jint)state, (jlong)dur_ms, (jlong)pos_ms);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (jt) (*env)->DeleteLocalRef(env, jt);
+    if (ja) (*env)->DeleteLocalRef(env, ja);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+/* the cover (size x size, 0xFFRRGGBB), or NULL for none */
+void aw_android_media_art(const uint32_t *px, int size)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    jintArray arr = NULL;
+    if (!c) return;
+    if (px) {
+        arr = (*env)->NewIntArray(env, size * size);
+        if (arr) (*env)->SetIntArrayRegion(env, arr, 0, size * size, (const jint *)px);
+    }
+    m = (*env)->GetStaticMethodID(env, c, "mediaArt", "([II)V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m, arr, (jint)size);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (arr) (*env)->DeleteLocalRef(env, arr);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+/* a button pressed there: cmd | arg << 8 (0: none) */
+long long aw_android_media_poll(void)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    long long r = 0;
+    if (!c) return 0;
+    m = (*env)->GetStaticMethodID(env, c, "mediaPoll", "()J");
+    if (m) r = (long long)(*env)->CallStaticLongMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); r = 0; }
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+    return r;
+}
+
 /* each MP3 Android knows of: add(uri, name) */
 int aw_android_list_audio(void (*add)(const char *uri, const char *name))
 {

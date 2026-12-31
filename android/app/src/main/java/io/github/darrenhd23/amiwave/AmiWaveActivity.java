@@ -43,10 +43,27 @@ public class AmiWaveActivity extends SDLActivity {
             try {
                 a.getWindow().setNavigationBarColor(0xFF000000 | nav);
                 a.getWindow().setStatusBarColor(0xFF000000 | status);
+                /* light bars (light mode): dark icons on them */
+                android.view.View d = a.getWindow().getDecorView();
+                int f = d.getSystemUiVisibility();
+                if (Build.VERSION.SDK_INT >= 23) f = light(status) ? f | 0x2000 : f & ~0x2000;     /* LIGHT_STATUS_BAR */
+                if (Build.VERSION.SDK_INT >= 26) f = light(nav) ? f | 0x10 : f & ~0x10;            /* LIGHT_NAVIGATION_BAR */
+                d.setSystemUiVisibility(f);
                 if (Build.VERSION.SDK_INT >= 28) a.getWindow().setNavigationBarDividerColor(0xFF000000 | nav);
             } catch (Exception e) { }
         } });
     }
+
+    private static boolean light(int c) {
+        return ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10 > 150;
+    }
+
+    /* what's playing, for the notification and the lock screen (AwMedia) */
+    public static void mediaUpdate(String title, String artist, int state, long durMs, long posMs) {
+        AwMedia.update(SDL.getContext(), title, artist, state, durMs, posMs);
+    }
+    public static void mediaArt(int[] px, int size) { AwMedia.setArt(px, size); }
+    public static long mediaPoll() { return AwMedia.poll(); }
 
     /* the back button on the player: leave the app playing in the background */
     public static void goBack() {
