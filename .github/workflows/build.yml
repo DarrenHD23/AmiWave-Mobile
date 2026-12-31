@@ -45,6 +45,10 @@ jobs:
           mkdir -p $P/app/jni/src/aw $P/app/src/main/assets
           cp -r app shared libmad $P/app/jni/src/aw/
           cp -r skins $P/app/src/main/assets/
+          # the keyboard for AmiWave's search and name boxes: no predictions or
+          # autocorrect (Samsung's keyboard rewrote what was typed, the first
+          # time above all), as SDL's hidden text box otherwise asks for them
+          python3 tools/patch-sdl-java.py $P/app/src/main/java/org/libsdl/app/SDLActivity.java
       - uses: actions/cache@v4
         with:
           path: ~/amiwave-sideload.keystore

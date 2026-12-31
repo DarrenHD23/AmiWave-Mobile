@@ -953,6 +953,9 @@ static void text_entry(int kind, const char *prompt)
     te_kind = kind;
     te_text[0] = 0;
     aw_strlcpy(te_prompt, prompt, sizeof(te_prompt));
+    /* a fresh start for the keyboard: nothing left over from the last box */
+    if (SDL_IsTextInputActive()) SDL_StopTextInput();
+    SDL_FlushEvents(SDL_TEXTEDITING, SDL_TEXTINPUT);
     SDL_StartTextInput();
 }
 
