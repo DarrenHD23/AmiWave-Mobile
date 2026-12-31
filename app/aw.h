@@ -149,6 +149,7 @@ const char *aw_base_dir(void);
 #ifdef __ANDROID__
 int aw_android_has_audio_permission(void);
 void aw_android_background(void);
+void aw_android_bar_colors(unsigned nav, unsigned status);
 int aw_android_list_audio(void (*add)(const char *uri, const char *name));
 SDL_RWops *aw_android_open(const char *uri);
 #endif

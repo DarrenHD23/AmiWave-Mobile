@@ -33,6 +33,21 @@ public class AmiWaveActivity extends SDLActivity {
                                            : Manifest.permission.READ_EXTERNAL_STORAGE;
     }
 
+    /* the system's navigation bar (and status bar) in AmiWave's colours, so
+       no grey band shows under the tab bar */
+    public static void setBarColors(final int nav, final int status) {
+        final Context c = SDL.getContext();
+        if (!(c instanceof Activity) || Build.VERSION.SDK_INT < 21) return;
+        final Activity a = (Activity) c;
+        a.runOnUiThread(new Runnable() { public void run() {
+            try {
+                a.getWindow().setNavigationBarColor(0xFF000000 | nav);
+                a.getWindow().setStatusBarColor(0xFF000000 | status);
+                if (Build.VERSION.SDK_INT >= 28) a.getWindow().setNavigationBarDividerColor(0xFF000000 | nav);
+            } catch (Exception e) { }
+        } });
+    }
+
     /* the back button on the player: leave the app playing in the background */
     public static void goBack() {
         final Context c = SDL.getContext();

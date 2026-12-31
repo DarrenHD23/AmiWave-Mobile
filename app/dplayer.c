@@ -27,7 +27,9 @@ static volatile long seek_req = -1;     /* in 1/100000 of the length */
 static struct DPlayerState st;
 
 static SDL_AudioDeviceID dev;
-static unsigned long dev_rate;
+static unsigned long dev_rate;          /* the device's, fixed once it's open */
+static unsigned long src_rate = 44100;  /* the song's */
+static SDL_AudioStream *conv;           /* song rate to device rate, when they differ */
 
 static short visr[VIS_RING];
 static unsigned long vis_written;   /* frames into the queue, ever */
@@ -153,7 +155,7 @@ static void SDLCALL audio_cb(void *ud, Uint8 *out, int len)
     }
 }
 
-static void aq_put(const short *pcm, unsigned long n)
+static void aq_put_raw(const short *pcm, unsigned long n)
 {
     unsigned long i, w;
     SDL_LockAudioDevice(dev);
@@ -166,6 +168,16 @@ static void aq_put(const short *pcm, unsigned long n)
     }
     aq_n += n;
     SDL_UnlockAudioDevice(dev);
+}
+
+/* a song's frames into the queue, at the device's rate */
+static void aq_put(const short *pcm, unsigned long n)
+{
+    static short tmp[4096 * 2];
+    int got;
+    if (!conv) { aq_put_raw(pcm, n); return; }
+    SDL_AudioStreamPut(conv, pcm, (int)(n * 4));
+    while ((got = SDL_AudioStreamGet(conv, tmp, sizeof(tmp))) > 0) aq_put_raw(tmp, (unsigned long)got / 4);
 }
 
 /* stop the sound without a click: the next FADE frames fade to nothing, the
@@ -186,6 +198,7 @@ static void aq_clear(void)
     }
     aq_n = k;
     SDL_UnlockAudioDevice(dev);
+    if (conv) SDL_AudioStreamClear(conv);
 }
 
 /* pausing: fade the next frames out, let them play, then stop the device */
@@ -219,32 +232,47 @@ static void dev_pause(int on)
     dev_paused = on;
 }
 
+/* the device opens once, at its own rate (no closing and opening between
+   songs: that pops); a song at another rate goes through conv */
 static int open_audio(unsigned long rate)
 {
     SDL_AudioSpec want, have;
-    if (dev && rate == dev_rate) return 1;
-    if (dev) { aq_clear(); SDL_Delay(15); SDL_CloseAudioDevice(dev); dev = 0; }
-    aq_n = 0;
-    memset(&want, 0, sizeof(want));
-    want.freq = (int)rate;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 1024;            /* short: the visualiser stays close to what is heard */
-    want.callback = audio_cb;
-    dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-    if (!dev) return 0;
-    dev_buf = have.samples;
-    dev_rate = rate;
-    dev_paused = 1;
-    cb_ramp = FADE;
-    cb_left = -1;
-    if (!paused) { SDL_PauseAudioDevice(dev, 0); dev_paused = 0; }
+    if (!dev) {
+        memset(&want, 0, sizeof(want));
+        want.freq = 48000;
+        want.format = AUDIO_S16SYS;
+        want.channels = 2;
+        want.samples = 1024;            /* short: the visualiser stays close to what is heard */
+        want.callback = audio_cb;
+        dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE | SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+        if (!dev) return 0;
+        if (have.format != AUDIO_S16SYS || have.channels != 2) {    /* (SDL converts these itself) */
+            SDL_CloseAudioDevice(dev);
+            dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+            if (!dev) return 0;
+        }
+        aq_n = 0;
+        dev_buf = have.samples;
+        dev_rate = (unsigned long)have.freq;
+        dev_paused = 1;
+        cb_ramp = FADE;
+        cb_left = -1;
+        src_rate = 0;
+        if (!paused) { SDL_PauseAudioDevice(dev, 0); dev_paused = 0; }
+    }
+    if (rate != src_rate) {
+        if (conv) { SDL_FreeAudioStream(conv); conv = NULL; }
+        if (rate != dev_rate) conv = SDL_NewAudioStream(AUDIO_S16SYS, 2, (int)rate, AUDIO_S16SYS, 2, (int)dev_rate);
+        src_rate = rate;
+    }
     return 1;
 }
 
+/* what is still to be heard, in the song's frames */
 static unsigned long queued_frames(void)
 {
-    return dev ? aq_n : 0;
+    if (!dev) return 0;
+    return dev_rate && src_rate && src_rate != dev_rate ? (unsigned long)((unsigned long long)aq_n * src_rate / dev_rate) : aq_n;
 }
 
 static short clip16(mad_fixed_t s)
@@ -359,11 +387,11 @@ static int play_aac(const char *url)
             SDL_UnlockMutex(lk);
         }
         aq_put(pcm, (unsigned long)n);
-        while (queued_frames() > dev_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
+        while (queued_frames() > src_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
         SDL_LockMutex(lk);
         {
             unsigned long played = vis_written - frames_base - queued_frames();
-            st.elapsed_ms = base_ms + (unsigned long)((unsigned long long)played * 1000 / (dev_rate ? dev_rate : 44100));
+            st.elapsed_ms = base_ms + (unsigned long)((unsigned long long)played * 1000 / (src_rate ? src_rate : 44100));
         }
         SDL_UnlockMutex(lk);
     }
@@ -387,6 +415,11 @@ static int play_one(const char *url)
     long remain = 0;
 
     if (!in || !pcm) { free(in); free(pcm); set_state(PS_ERROR, "Out of memory"); return -1; }
+    if (!strncmp(url, "pcast:", 6)) {   /* a podcast episode: the phone's decoder, which can seek */
+        free(in); free(pcm);
+        set_state(PS_CONNECTING, "Connecting...");
+        return play_aac(url + 6);
+    }
     if (!aw_strnicmp(url, "http", 4)) set_state(PS_CONNECTING, "Connecting...");
     r = dsrc_open(&src, url, &abort_flag);
     if (r) {
@@ -520,11 +553,11 @@ static int play_one(const char *url)
         }
         audio_ms += n * 1000 / (mf.header.samplerate ? mf.header.samplerate : 44100);
         /* stay about a third of a second ahead */
-        while (queued_frames() > dev_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
+        while (queued_frames() > src_rate / 3 && !pending() && !paused && seek_req < 0) SDL_Delay(10);
         SDL_LockMutex(lk);
         {
             unsigned long played = vis_written - frames_base - queued_frames();
-            st.elapsed_ms = base_ms + (unsigned long)((unsigned long long)played * 1000 / (dev_rate ? dev_rate : 44100));
+            st.elapsed_ms = base_ms + (unsigned long)((unsigned long long)played * 1000 / (src_rate ? src_rate : 44100));
         }
         if (src.is_net) {
             SDL_LockMutex(src.lock);

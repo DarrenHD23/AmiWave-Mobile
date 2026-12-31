@@ -74,6 +74,7 @@ static struct {
 } app;
 
 static void recent_load(void);
+static void prog_load(void);
 static struct PlList pl, favs, pods;
 static struct PlList dls;                /* podcast downloads: the episode's address, the file */     /* pods: the podcasts starred (feed, name) */
 
@@ -269,6 +270,7 @@ static void prefs_load(void)
     list_load(&favs, "favourites.m3u");
     list_load(&pods, "podcasts.m3u");
     list_load(&dls, "downloads.m3u");
+    prog_load();
     recent_load();
     if (app.cur >= pl.n) app.cur = pl.n - 1;
 }
@@ -596,6 +598,8 @@ static void fill_scr(uint32_t c)
 /* ---- playing --------------------------------------------------------------- */
 
 static const char *dl_local(const char *url);
+static struct Prog *prog_find(const char *url);
+static void prog_start(const char *url, unsigned long feed_dur);
 
 static void play_index(int i)
 {
@@ -603,7 +607,14 @@ static void play_index(int i)
     if (i < 0 || i >= pl.n) return;
     app.cur = i;
     local = dl_local(pl.it[i].loc);         /* a podcast episode downloaded: the file */
-    player_play(local ? local : pl.it[i].loc);
+    if (prog_find(pl.it[i].loc)) prog_start(pl.it[i].loc, 0);
+    if (!local && prog_find(pl.it[i].loc) && aac_streams()) {
+        /* a streamed episode: through the phone's decoder, which can seek
+           in it (go on where it was left, skip 15 s) */
+        char u[1100];
+        snprintf(u, sizeof(u), "pcast:%s", pl.it[i].loc);
+        player_play(u);
+    } else player_play(local ? local : pl.it[i].loc);
     hq_force_full = 1;
 }
 
@@ -693,7 +704,8 @@ static int scroll_max[NSCR + 6];
 
 /* ---- text entry (Open URL, radio search) ---------------------------------- */
 
-enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER, TE_PODCAST };
+enum { TE_NONE, TE_URL, TE_SEARCH, TE_FILTER, TE_PODCAST, TE_EPFILTER };
+static char ep_filter[128];             /* a search in one show's episodes */
 static void pod_search(const char *what);
 static char filter[128];                /* the playlist's search */
 static char radio_what[256];
@@ -705,9 +717,9 @@ static char te_prompt[64];
 /* the last searches of each kind (0 the playlist, 1 radio, 2 podcasts),
    newest first, kept in searches.txt as "kind<tab>text" (Latin-1) */
 #define NRECENT 8
-static char recent[3][NRECENT][128];
+static char recent[4][NRECENT][128];      /* 3: searches in episodes */
 
-static int recent_kind(int te) { return te == TE_FILTER ? 0 : te == TE_SEARCH ? 1 : te == TE_PODCAST ? 2 : -1; }
+static int recent_kind(int te) { return te == TE_FILTER ? 0 : te == TE_SEARCH ? 1 : te == TE_PODCAST ? 2 : te == TE_EPFILTER ? 3 : -1; }
 
 static void recent_save(void)
 {
@@ -717,7 +729,7 @@ static void recent_save(void)
     path_in(path, sizeof(path), aw_pref_dir(), "searches.txt");
     f = SDL_RWFromFile(path, "wb");
     if (!f) return;
-    for (k = 0; k < 3; k++)
+    for (k = 0; k < 4; k++)
         for (i = 0; i < NRECENT; i++)
             if (recent[k][i][0]) {
                 char u[400];
@@ -731,13 +743,13 @@ static void recent_save(void)
 static void recent_load(void)
 {
     char path[1200], *b, *p;
-    int n[3] = { 0, 0, 0 };
+    int n[4] = { 0, 0, 0, 0 };
     path_in(path, sizeof(path), aw_pref_dir(), "searches.txt");
     b = read_all(path, NULL);
     if (!b) return;
     for (p = strtok(b, "\r\n"); p; p = strtok(NULL, "\r\n")) {
         int k = p[0] - '0';
-        if (k < 0 || k > 2 || p[1] != '\t' || n[k] >= NRECENT) continue;
+        if (k < 0 || k > 3 || p[1] != '\t' || n[k] >= NRECENT) continue;
         aw_utf8_to_latin1(recent[k][n[k]++], (const unsigned char *)p + 2, (long)strlen(p + 2), sizeof(recent[0][0]));
     }
     free(b);
@@ -773,6 +785,7 @@ static void text_done(int ok)
     SDL_StopTextInput();
     if (!ok) return;
     if (kind == TE_FILTER && !te_text[0]) { filter[0] = 0; return; }
+    if (kind == TE_EPFILTER && !te_text[0]) { ep_filter[0] = 0; return; }
     if (!te_text[0]) return;
     {
         char l1[300];
@@ -796,6 +809,9 @@ static void text_done(int ok)
         aw_utf8_to_latin1(l1, (unsigned char *)te_text, (long)strlen(te_text), sizeof(l1));
         screen = SCR_MUSIC; mtab = 3; pod_view = 0;
         pod_search(l1);
+    } else if (kind == TE_EPFILTER) {
+        aw_utf8_to_latin1(ep_filter, (unsigned char *)te_text, (long)strlen(te_text), sizeof(ep_filter));
+        scroll[MS(4)] = 0;
     } else if (kind == TE_FILTER) {
         aw_utf8_to_latin1(filter, (unsigned char *)te_text, (long)strlen(te_text), sizeof(filter));
     }
@@ -884,6 +900,7 @@ static void pod_open(const char *feed, const char *name)
     aw_strlcpy(pod_show, name, sizeof(pod_show));
     snprintf(pod_msg, sizeof(pod_msg), "Fetching the episodes...");
     pod_res_art[0] = 0;
+    ep_filter[0] = 0;
     pod_view = 1;
     npod_eps = 0;
     scroll[MS(4)] = 0;
@@ -929,6 +946,123 @@ static void fav_star(const char *loc, const char *name)
     if (k >= 0) { pl_remove(&favs, k); set_note("Removed from the favourites"); }
     else { pl_add(&favs, loc, name); set_note("Added to the favourites"); }
     list_save(&favs, "favourites.m3u");
+}
+
+/* ---- podcast episodes: how far each was listened to ------------------------
+   progress.txt: "address<tab>position ms<tab>length ms<tab>finished". The
+   length from the player, else from the feed (a streamed MP3 has none).
+   Played again, an episode goes on where it was left. */
+#define NPROG 600
+static struct Prog { char url[512]; unsigned long pos, dur; int fin; } prog[NPROG];
+static int nprog, prog_dirty;
+static unsigned long prog_saved_at;
+static unsigned long resume_ms;          /* to seek to once the episode plays */
+static char resume_loc[512];
+
+static struct Prog *prog_find(const char *url)
+{
+    int i;
+    for (i = 0; i < nprog; i++) if (!strcmp(prog[i].url, url)) return &prog[i];
+    return NULL;
+}
+
+static struct Prog *prog_get(const char *url)
+{
+    struct Prog *p = prog_find(url);
+    if (p) return p;
+    if (nprog == NPROG) { memmove(prog, prog + 1, sizeof(prog[0]) * (NPROG - 1)); nprog--; }
+    p = &prog[nprog++];
+    memset(p, 0, sizeof(*p));
+    aw_strlcpy(p->url, url, sizeof(p->url));
+    return p;
+}
+
+static void prog_save(void)
+{
+    char path[1200], line[700];
+    SDL_RWops *f;
+    int i;
+    path_in(path, sizeof(path), aw_pref_dir(), "progress.txt");
+    f = SDL_RWFromFile(path, "wb");
+    if (!f) return;
+    for (i = 0; i < nprog; i++) {
+        snprintf(line, sizeof(line), "%s\t%lu\t%lu\t%d\n", prog[i].url, prog[i].pos, prog[i].dur, prog[i].fin);
+        SDL_RWwrite(f, line, 1, strlen(line));
+    }
+    SDL_RWclose(f);
+    prog_dirty = 0;
+}
+
+static void prog_load(void)
+{
+    char path[1200], *b, *p;
+    path_in(path, sizeof(path), aw_pref_dir(), "progress.txt");
+    b = read_all(path, NULL);
+    if (!b) return;
+    for (p = strtok(b, "\r\n"); p && nprog < NPROG; p = strtok(NULL, "\r\n")) {
+        char *t1 = strchr(p, '\t'), *t2, *t3;
+        if (!t1) continue;
+        *t1++ = 0;
+        t2 = strchr(t1, '\t'); if (!t2) continue; *t2++ = 0;
+        t3 = strchr(t2, '\t'); if (!t3) continue; *t3++ = 0;
+        aw_strlcpy(prog[nprog].url, p, sizeof(prog[0].url));
+        prog[nprog].pos = strtoul(t1, NULL, 10);
+        prog[nprog].dur = strtoul(t2, NULL, 10);
+        prog[nprog].fin = atoi(t3);
+        nprog++;
+    }
+    free(b);
+}
+
+/* 0..1000 listened, or -1 when not known */
+static int prog_pm(const char *url)
+{
+    struct Prog *p = prog_find(url);
+    if (!p || !p->dur) return -1;
+    return p->pos >= p->dur ? 1000 : (int)(p->pos * 1000 / p->dur);
+}
+
+/* an episode starts: remember it, and where to go on from */
+static void prog_start(const char *url, unsigned long feed_dur)
+{
+    struct Prog *p = prog_get(url);
+    if (feed_dur && !p->dur) p->dur = feed_dur;
+    resume_ms = !p->fin && p->pos > 15000 ? p->pos - 3000 : 0;
+    aw_strlcpy(resume_loc, url, sizeof(resume_loc));
+    if (p->fin) { p->fin = 0; p->pos = 0; }     /* heard again from the start */
+    prog_dirty = 1;
+}
+
+/* every picture: the playing episode's place (and the resume, once it can) */
+static void prog_tick(void)
+{
+    struct Prog *p;
+    const char *loc;
+    if (app.cur < 0 || app.cur >= pl.n) return;
+    loc = pl.it[app.cur].loc;
+    p = prog_find(loc);
+    if (!p) return;
+    if (resume_ms && !strcmp(resume_loc, loc) && ps.state == PS_PLAYING) {
+        if (ps.seekable && ps.duration_ms) player_seek_ms((long)resume_ms, ps.duration_ms);
+        resume_ms = 0;
+    }
+    if (ps.state == PS_PLAYING && ps.elapsed_ms > 1000) {
+        if (ps.duration_ms) p->dur = ps.duration_ms;
+        p->pos = ps.elapsed_ms;
+        if (p->dur && p->pos + 30000 >= p->dur && p->dur > 60000) p->fin = 1;
+        prog_dirty = 1;
+    }
+    if (prog_dirty && SDL_GetTicks() - prog_saved_at > 5000) { prog_save(); prog_saved_at = SDL_GetTicks(); }
+}
+
+/* the episode played to its end */
+static void prog_finished(const char *url)
+{
+    struct Prog *p = prog_find(url);
+    if (!p) return;
+    p->fin = 1;
+    p->pos = p->dur;
+    prog_save();
 }
 
 /* ---- podcast downloads: one at a time, in a thread, into Podcasts/ ----------- */
@@ -1783,7 +1917,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -2302,7 +2436,6 @@ static void draw_tabbar(void)
     int i, y0 = H - tabbar_h(), tw = (W - 2 * inset_side - DP(12)) / 5;
     if (app.metal) {    /* a brushed steel bar, darker than the buttons, tinted a little */
         metal_box_lit(0, y0, W, H, 0, C_ACC, 30, 120);
-        box(0, y0, W, y0 + 1, 0, RGB(0xD8, 0xD8, 0xE0), 160);
     } else {
         box(0, y0, W, H, 0, mixc(C_BG, 0xFFFFFF, 10), 255);
         box(0, y0, W, y0 + 1, 0, C_LINE, 255);
@@ -2536,12 +2669,24 @@ static void draw_player(void)
         if (art_img) art_toggle(x1, inset_top + DP(24));
         hit_add(x0, inset_top, mid, bottom, H_VIS, 0, 1);
         x0 = mid + DP(10);
-        draw_player_info(x0, x1, &ry);
-        draw_seek(x0, x1, &ry);
-        ry += SKIP_ROOM;
-        transport(x0, x1, ry + DP(34), 70);
-        ry += DP(80);
-        draw_volume(x0, x1, ry + DP(10));
+        {   /* from the bottom up, so the buttons always clear the tab bar:
+               volume, the buttons (and the 15 s ones above), the seek bar;
+               the song's name and details in what's left at the top */
+            int vol_cy = bottom - DP(26), t_cy = vol_cy - DP(56), big = 64;
+            int top_of_buttons = t_cy - DP(big / 2) - DP(8) - (skip_ok() ? DP(50) : 0);
+            int seek_y = top_of_buttons - DP(46);
+            if (art_img) ry += DP(10);
+            if (seek_y - ry >= DP(96)) draw_player_info(x0, x1, &ry);
+            else {      /* short: the title and artist, no chips */
+                const char *title, *artist;
+                now_texts(&title, &artist);
+                text(x0, ry, title, 1, 20, C_TEXT, x1 - x0 - DP(90));
+                text(x0, ry + DP(28), artist, 0, 14, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : RGB(0xB9, 0xB4, 0xD0), x1 - x0);
+            }
+            draw_seek(x0, x1, &seek_y);
+            transport(x0, x1, t_cy, big);
+            draw_volume(x0, x1, vol_cy);
+        }
     }
 }
 
@@ -2587,7 +2732,11 @@ static void list_play(int k)
         return;
     }
     if (mtab == 3 && pod_view && pod_eps[k].not_mp3 && !aac_available()) { set_note("This episode is AAC (.m4a): AmiWave plays MP3 only"); return; }
-    if (mtab == 3 && pod_view) art_hint(row_loc(k), pod_art);
+    if (mtab == 3 && pod_view) {
+        art_hint(row_loc(k), pod_art);
+        if (!prog_find(row_loc(k))) prog_get(row_loc(k));
+        if (pod_eps[k].secs > 0 && !prog_find(row_loc(k))->dur) prog_find(row_loc(k))->dur = (unsigned long)pod_eps[k].secs * 1000;
+    }
     if (mtab == 0) play_index(k);
     else {
         const char *loc = row_loc(k), *nm = row_name(k);
@@ -2600,6 +2749,7 @@ static void list_play(int k)
 static int filter_ok(int k)
 {
     char lo[AW_STR];
+    if (mtab == 3 && pod_view) return !ep_filter[0] || aw_stristr(pod_eps[k].title, ep_filter) != NULL;
     if (mtab != 0 || !filter[0]) return 1;
     aw_strlcpy(lo, pl.it[k].name, sizeof(lo));
     return aw_stristr(lo, filter) != NULL;
@@ -2659,6 +2809,17 @@ static void draw_music(void)
         }
         hit_add(pad, y, W - pad - DP(48), y + DP(44), H_PODBACK, 0, 0);
         y += DP(52);
+        if (npod_eps) {     /* a search in the episodes */
+            box(pad, y, W - pad, y + DP(40), DP(12), C_SURF, 255);
+            icon(IC_SEARCH, pad + DP(22), y + DP(20), DP(16), C_DIM);
+            text(pad + DP(42), y + DP(11), ep_filter[0] ? ep_filter : "Search the episodes", 0, 15, ep_filter[0] ? C_TEXT : C_DIM, W - 2 * pad - DP(84));
+            if (ep_filter[0]) {
+                icon(IC_X, W - pad - DP(22), y + DP(20), DP(14), C_DIM);
+                hit_add(W - pad - DP(44), y, W - pad, y + DP(40), H_EPSEARCH, 1, 0);
+                hit_add(pad, y, W - pad - DP(44), y + DP(40), H_EPSEARCH, 0, 0);
+            } else hit_add(pad, y, W - pad, y + DP(40), H_EPSEARCH, 0, 0);
+            y += DP(48);
+        }
         if (pod_th || !npod_eps) msg = pod_msg;
     } else if (mtab != 2) {       /* the search box */
         int has = mtab == 0 ? filter[0] != 0 : mtab == 1 ? (radio_what[0] && !radio_th) : (pod_what[0] && !pod_th);
@@ -2747,8 +2908,25 @@ static void draw_music(void)
                     aw_strlcpy(sub, nm, sizeof(sub));
                     if ((long)(dash - nm) < (long)sizeof(sub)) sub[dash - nm] = 0;
                 } else aw_strlcpy(top, nm, sizeof(top));
-                text(tx, ry + DP(12), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
-                text(tx, ry + DP(35), sub, 0, 13, C_DIM, tw);
+                {   /* listened: Finished with a tick, or a green bar of how far */
+                    const char *loc = row_loc(k);
+                    struct Prog *pg = prog_find(loc);
+                    int pm = prog_pm(loc);
+                    text(tx, ry + DP(10), top, 1, 16, cur ? mixc(C_ACC, 0xFFFFFF, 90) : C_TEXT, tw);
+                    if (pg && pg->fin) {
+                        rgb_t g = RGB(0x4C, 0xD9, 0x7B);
+                        icon(IC_CHECK, tx + DP(7), ry + DP(41), DP(14), g);
+                        text(tx + DP(18), ry + DP(33), "Finished", 1, 13, g, 0);
+                        text(tx + DP(18) + textw("Finished", 1, 13) + DP(8), ry + DP(33), sub, 0, 13, C_DIM, tw - DP(26) - textw("Finished", 1, 13));
+                    } else {
+                        text(tx, ry + DP(33), sub, 0, 13, C_DIM, tw);
+                        if (pm > 0) {
+                            int bw = tw * 7 / 10;
+                            box(tx, ry + DP(53), tx + bw, ry + DP(57), DP(2), mixc(C_BG, 0xFFFFFF, 30), 255);
+                            box(tx, ry + DP(53), tx + (bw * pm / 1000 > DP(4) ? bw * pm / 1000 : DP(4)), ry + DP(57), DP(2), RGB(0x4C, 0xD9, 0x7B), 255);
+                        }
+                    }
+                }
             }
             if (more) {
                 icon(IC_DOTS, W - pad - DP(14), ry + rowh / 2, DP(18), C_DIM);
@@ -2765,7 +2943,7 @@ static void draw_music(void)
         if (!row) {
             const char *e = mtab == 0 ? (filter[0] ? "Nothing in the playlist matches" : "The playlist is empty: press Add") :
                             mtab == 1 ? "" :
-                            mtab == 3 ? (pod_view || pod_th || pod_what[0] ? "" : "Search for a podcast; star one to keep it here") :
+                            mtab == 3 ? (pod_view && ep_filter[0] && npod_eps ? "No episodes match" : pod_view || pod_th || pod_what[0] ? "" : "Search for a podcast; star one to keep it here") :
                             "No favourites yet: tap a star";
             text_c(pad, W - pad, ly0 + DP(40), e, 0, 15, C_DIM);
         }
@@ -3070,6 +3248,10 @@ static void tap(const struct Hit *h, int x, int y)
         break;
     case H_ROWSTAR: row_star(h->arg); break;
     case H_PODBACK: pod_view = 0; break;
+    case H_EPSEARCH:
+        if (h->arg == 1) { ep_filter[0] = 0; scroll[MS(4)] = 0; }
+        else text_entry(TE_EPFILTER, "Search the episodes");
+        break;
     case H_PODSTAR: pod_star(pod_feed, pod_show); break;
     case H_ROW: list_play(h->arg); break;
     case H_ROWMORE: sheet_open(SH_ROW, h->arg); break;
@@ -3240,6 +3422,13 @@ static void render_frame(void)
     R.px = scr; R.w = w; R.h = h; R.cx0 = R.cy0 = R.cx1 = R.cy1 = 0;
     nhits = 0;
     fill_scr(0xFF000000u | C_BG);
+#ifdef __ANDROID__
+    {   /* Android's own bars in matching colours (no grey band under ours) */
+        static unsigned last = 1;
+        unsigned nav = app.metal ? mixc(RGB(0x34, 0x34, 0x3A), C_ACC, 14) : mixc(C_BG, 0xFFFFFF, 10);
+        if (nav != last) { aw_android_bar_colors(nav, C_BG); last = nav; }
+    }
+#endif
     switch (screen) {
     case SCR_PLAYER: draw_player(); break;
     case SCR_MUSIC: draw_music(); break;
@@ -3373,12 +3562,14 @@ int main(int argc, char **argv)
             player_get(&ps);
             if (ps.finished) {
                 ps.finished = 0;
+                if (app.cur >= 0 && app.cur < pl.n) prog_finished(pl.it[app.cur].loc);
                 if (app.shuffle && pl.n > 1) play_index(random_track());
                 else if (app.cur + 1 < pl.n) play_index(app.cur + 1);
                 else if (app.repeat && pl.n) play_index(0);
                 else player_stop();
             }
             title_update();
+            prog_tick();
             if (!in_background) {
                 update_vis();
                 radio_poll();
@@ -3391,6 +3582,7 @@ int main(int argc, char **argv)
         }
     }
     prefs_save();
+    if (prog_dirty) prog_save();
     dl_stop = 1;                    /* a download under way stops */
     if (dl_th) SDL_WaitThread(dl_th, NULL);
     player_quit();

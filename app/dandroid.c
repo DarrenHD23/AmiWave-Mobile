@@ -43,6 +43,20 @@ void aw_android_background(void)
     (*env)->DeleteLocalRef(env, act);
 }
 
+void aw_android_bar_colors(unsigned nav, unsigned status)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    if (!c) return;
+    m = (*env)->GetStaticMethodID(env, c, "setBarColors", "(II)V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m, (jint)nav, (jint)status);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
 /* each MP3 Android knows of: add(uri, name) */
 int aw_android_list_audio(void (*add)(const char *uri, const char *name))
 {
