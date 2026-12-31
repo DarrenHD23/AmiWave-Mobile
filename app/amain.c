@@ -2360,6 +2360,7 @@ static rgb_t trgb(const unsigned char *c) { return RGB(c[0], c[1], c[2]); }
 static void set_colours(void)
 {
     const struct Theme *t = &themes[app.theme];
+    C_HI = 0xFFFFFF;        /* (first: the dark surfaces below are mixed with it) */
     C_BG = mixc(trgb(t->bg[0]), 0, 40);
     C_SURF = mixc(C_BG, C_HI, 14);
     C_SURF2 = mixc(C_BG, C_HI, 26);
@@ -2567,6 +2568,11 @@ static void tri(int x0, int y0, int x1, int y1, int x2, int y2, rgb_t c)
 enum { IC_PLAY, IC_PAUSE, IC_STOP, IC_PREV, IC_NEXT, IC_SHUF, IC_REP, IC_STAR, IC_STAR_O, IC_VOL, IC_PLUS,
        IC_DOTS, IC_SEARCH, IC_GEAR, IC_LIST, IC_RADIO, IC_BARS, IC_CHEV, IC_CHECK, IC_X, IC_BACK15, IC_FWD15, IC_DOWN, IC_NOTE };
 
+/* what shows through a hole in an icon (the gear's middle) when it isn't
+   the page: the tab bar's metal */
+static rgb_t icon_hole;
+static int icon_hole_on;
+
 /* an icon about s pixels across, centred on cx, cy */
 static void icon(int kind, int cx, int cy, int s, rgb_t c)
 {
@@ -2669,7 +2675,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
         static const int sx[8] = { 0, 707, 1000, 707, 0, -707, -1000, -707 }, sy[8] = { -1000, -707, 0, 707, 1000, 707, 0, -707 };
         for (i = 0; i < 8; i++) disc(cx + h * 75 * sx[i] / 100000, cy + h * 75 * sy[i] / 100000, t * 13 / 10, c, 255);
         disc(cx, cy, h * 7 / 10, c, 255);
-        disc(cx, cy, h * 3 / 10, C_BG, 255);
+        disc(cx, cy, h * 3 / 10, icon_hole_on ? icon_hole : C_BG, 255);
         break;
     }
     case IC_NOTE:                       /* a pair of quavers */
@@ -3324,7 +3330,12 @@ static void draw_tabbar(void)
             c = on ? METAL_INK : app.light ? RGB(0x3A, 0x38, 0x48) : RGB(0xE4, 0xE2, 0xEC);
             if (on) metal_box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), C_ACC, app.light ? 230 : 170);
         } else if (on) box(x0 + DP(3), y0 + DP(5), x1 - DP(3), y0 + DP(57), DP(14), mixc(C_BG, C_ACC, 40), 255);
+        icon_hole_on = 1;       /* the gear's middle: the plate (or bar) behind it */
+        if (app.metal) icon_hole = on ? mixc(app.light ? RGB(0xE8, 0xE8, 0xEE) : RGB(0xC4, 0xC4, 0xCC), C_ACC, app.light ? 70 : 110)
+                                      : app.light ? RGB(0xC8, 0xC8, 0xD0) : RGB(0x5C, 0x5C, 0x66);
+        else icon_hole = on ? mixc(C_BG, C_ACC, 40) : mixc(C_BG, C_HI, 10);
         icon(icons[i], (x0 + x1) / 2, y0 + DP(23), DP(22), c);
+        icon_hole_on = 0;
         text_c(x0, x1, y0 + DP(45), names[i], 1, 11, c);
         hit_add(x0, y0, x1, H, H_TAB, i, 0);
     }
@@ -4388,7 +4399,8 @@ static void draw_settings(void)
         for (k = 0; k < 2; k++) {
             int bx1 = x1 - in - (1 - k) * (bw + DP(6)), bx0 = bx1 - bw, on = app.light == k;
             box(bx0, y + DP(12), bx1, y + DP(48), DP(18), on ? C_ACCF : C_SURF2, 255);
-            text_c(bx0, bx1, y + DP(30), m[k], 1, 14, on ? C_ONACC : C_TEXT);
+            text_c(bx0, bx1, y + DP(30), m[k], 1, 14, !on ? C_TEXT :
+                   ((C_ACCF >> 16 & 255) * 3 + (C_ACCF >> 8 & 255) * 6 + (C_ACCF & 255)) / 10 < 120 ? 0xFFFFFF : C_ONACC);
             hit_add(bx0, y + DP(6), bx1, y + DP(54), H_LIGHT, k, 0);
         }
     }
