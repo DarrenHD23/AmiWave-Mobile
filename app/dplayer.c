@@ -169,6 +169,8 @@ static volatile int ck_mark;        /* a clear or a start: watch the next third 
 static long ck_p1[2], ck_p2[2], ck_avg;
 static unsigned long ck_since = ~0UL;
 static Uint32 ck_last, ck_maxgap, ck_late;
+static int ck_skip[CK_EV], ck_nskip;        /* frames left out at each song's start */
+static void player_note_start(int n) { ck_skip[ck_nskip % CK_EV] = n; ck_nskip++; }
 
 static void ck_add(char kind, long jump, long level)
 {
@@ -239,6 +241,12 @@ void player_sound_report(char *buf, size_t size)
                          AW_VERSION, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none",
                          dev_rate, ck_len, ck_cbs, ck_songs, ck_dry_mid, (unsigned long)ck_late, (unsigned long)ck_maxgap,
                          ck_n ? "Found (kind, start no., ms after it, size, level around):" : "No jumps found in what the app sends out.");
+    if (ck_nskip && u < size) {
+        int j0 = ck_nskip > 8 ? ck_nskip - 8 : 0, j;
+        u += (size_t)snprintf(buf + u, size - u, "Frames left out at the last starts:");
+        for (j = j0; j < ck_nskip && u < size; j++) u += (size_t)snprintf(buf + u, size - u, " %d", ck_skip[j % CK_EV]);
+        if (u < size) u += (size_t)snprintf(buf + u, size - u, "\n");
+    }
     for (i = 0; i < k && u < size; i++)
         u += (size_t)snprintf(buf + u, size - u, "%c #%d %lu ms %ld %ld\n", ck_ev[i].kind, ck_ev[i].song, ck_ev[i].ms, ck_ev[i].jump, ck_ev[i].level);
     SDL_UnlockAudioDevice(dev);
@@ -558,6 +566,8 @@ static int play_one(const char *url)
     int eof = 0, result = 0, started = 0, r;
     int ramp = 0;                   /* a fade in over the first 10 ms (start, seek): no click */
     int lock = 0, odd = 0;          /* frames in a row that agree; ones that don't, since */
+    const unsigned char *exp_next = NULL;   /* where the next frame should start (NULL: not known) */
+    int skipped = 0;
     int reconn = 0;                 /* showing "Reconnecting..." */
     unsigned lk_rate = 0, lk_layer = 0, lk_mode = 0;
     long remain = 0;
@@ -632,8 +642,9 @@ static int play_one(const char *url)
             }
             if (ms.next_frame) {
                 remain = (long)(ms.bufend - ms.next_frame);
+                if (exp_next) exp_next = exp_next == ms.next_frame ? in : NULL;
                 memmove(in, ms.next_frame, (size_t)remain);
-            } else remain = 0;
+            } else { remain = 0; exp_next = NULL; }
             if (started && src.is_net && dsrc_retrying(&src) && dsrc_buffered(&src) == 0 && !reconn) {
                 reconn = 1;         /* the read-ahead ran out while it connects again */
                 set_state(PS_BUFFERING, "Reconnecting...");
@@ -677,7 +688,8 @@ static int play_one(const char *url)
         eq_refresh(mf.header.samplerate ? mf.header.samplerate : 44100);
         if (mad_frame_decode(&mf, &ms)) {
             if (ms.error == MAD_ERROR_BUFLEN) continue;
-            if (MAD_RECOVERABLE(ms.error)) continue;
+            if (ms.error == MAD_ERROR_BADDATAPTR) { exp_next = ms.next_frame; continue; }   /* a real frame, its reservoir not there */
+            if (MAD_RECOVERABLE(ms.error)) { if (lock < 3) { lock = 0; skipped++; } continue; }
             set_state(PS_ERROR, "MP3 decoding error");
             result = -1;
             break;
@@ -685,15 +697,27 @@ static int play_one(const char *url)
         /* only frames that look like the song's: at the start, two in a row
            alike first (leftover tag data can hold something that looks like
            a frame and decodes as noise); later, a lone odd one is skipped */
+        /* at the start: three in a row, each right after the one before (not
+           found by searching through other bytes), before any is played */
+        {
+            int joined = !exp_next || ms.this_frame == exp_next;
+            exp_next = ms.next_frame;
+            if (lock < 3 && !joined) { lock = 0; skipped++; continue; }
+        }
         if (mf.header.samplerate != lk_rate || (unsigned)mf.header.layer != lk_layer || (MAD_NCHANNELS(&mf.header) == 1) != (lk_mode == 1)) {
-            if (lock >= 2 && ++odd < 3) continue;
+            if (lock >= 3 && ++odd < 3) continue;
+            skipped++;
             lk_rate = mf.header.samplerate; lk_layer = (unsigned)mf.header.layer; lk_mode = MAD_NCHANNELS(&mf.header) == 1;
             lock = 1;
             odd = 0;
             continue;
         }
         odd = 0;
-        if (lock < 2) lock++;
+        if (lock < 3) {
+            lock++;
+            if (lock < 3) { skipped++; continue; }
+            player_note_start(skipped);
+        }
         mad_synth_frame(&msy, &mf);
         t_dec += SDL_GetTicks() - t0;
         if (!open_audio(mf.header.samplerate)) { set_state(PS_ERROR, "No sound output"); result = -1; break; }
