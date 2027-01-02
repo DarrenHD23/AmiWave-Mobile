@@ -176,7 +176,7 @@ static void ck_add(char kind, long jump, long level)
 {
     int k = ck_n < CK_EV ? ck_n : CK_EV - 1;
     if (ck_n >= CK_EV) memmove(&ck_ev[0], &ck_ev[1], sizeof(ck_ev[0]) * (CK_EV - 1));
-    ck_ev[k].ms = dev_rate ? (unsigned long)((unsigned long long)ck_since * 1000 / dev_rate) : 0;
+    ck_ev[k].ms = ck_since == ~0UL ? 999999 : dev_rate ? (unsigned long)((unsigned long long)ck_since * 1000 / dev_rate) : 0;
     ck_ev[k].jump = jump;
     ck_ev[k].level = level;
     ck_ev[k].kind = kind;
@@ -200,7 +200,7 @@ static void SDLCALL audio_cb(void *ud, Uint8 *out, int len)
     if (ck_last) {
         Uint32 gap = now - ck_last, want = dev_rate ? (Uint32)(n * 1000UL / dev_rate) : 20;
         if (gap > ck_maxgap) ck_maxgap = gap;
-        if (gap > want * 2 + 10 && !cb_dry) ck_late++;
+        if (gap > want * 2 && !cb_dry) { ck_late++; ck_add('L', (long)gap, (long)want * 2); }   /* the phone's buffers ran out */
     }
     ck_last = now;
     if (ck_mark) { ck_mark = 0; ck_since = 0; }
@@ -237,10 +237,10 @@ void player_sound_report(char *buf, size_t size)
     int i, k = ck_n < CK_EV ? ck_n : CK_EV;
     SDL_LockAudioDevice(dev);
     u = (size_t)snprintf(buf, size, "AmiWave sound check (%s)\nOut: %s, %lu Hz, %d frames a call, %d calls\n"
-                         "Starts: %d. Ran dry mid-sound: %d. Late calls: %lu (longest wait %lu ms)\n%s\n",
+                         "Starts: %d. Ran dry mid-sound: %d. Late calls: %lu (longest wait %lu ms, %lu ms is safe)\n%s\n",
                          AW_VERSION, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none",
-                         dev_rate, ck_len, ck_cbs, ck_songs, ck_dry_mid, (unsigned long)ck_late, (unsigned long)ck_maxgap,
-                         ck_n ? "Found (kind, start no., ms after it, size, level around):" : "No jumps found in what the app sends out.");
+                         dev_rate, ck_len, ck_cbs, ck_songs, ck_dry_mid, (unsigned long)ck_late, (unsigned long)ck_maxgap, dev_rate ? (unsigned long)ck_len * 2000 / dev_rate : 0,
+                         ck_n ? "Found (J jump / D dry / L late: start no., ms after it, size or wait, level or limit):" : "No jumps found in what the app sends out.");
     if (ck_nskip && u < size) {
         int j0 = ck_nskip > 8 ? ck_nskip - 8 : 0, j;
         u += (size_t)snprintf(buf + u, size - u, "Frames left out at the last starts:");
@@ -343,7 +343,16 @@ static int open_audio(unsigned long rate)
         want.freq = 48000;
         want.format = AUDIO_S16SYS;
         want.channels = 2;
+#ifdef __ANDROID__
+        /* on a phone, longer: the sound thread was kept waiting up to ~60 ms
+           at a song's start (the phone busy with the new cover and the
+           notification), longer than two 1024-frame buffers last (43 ms): the
+           phone ran out of sound for a moment, the click on every song. 4096
+           frames twice is 170 ms; the visualiser allows for it */
+        want.samples = 4096;
+#else
         want.samples = 1024;            /* short: the visualiser stays close to what is heard */
+#endif
         want.callback = audio_cb;
         dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE | SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
         if (!dev) return 0;
