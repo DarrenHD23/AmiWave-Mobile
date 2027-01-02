@@ -2780,7 +2780,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
     H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_LIGHT, H_VISOFS, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
-    H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
+    H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW, H_SNDCHECK,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
 struct Hit { int x0, y0, x1, y1, id, arg, drag; };
@@ -3060,12 +3060,20 @@ static void draw_sheet(void)
         };
         snprintf(snd, sizeof(snd), "Sound out: %s", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
         lines[3] = snd;
-        h = hdr + DP(22) * 5 + pad * 2 + inset_bot;
+        h = hdr + DP(22) * 5 + DP(56) + pad * 2 + inset_bot;
         top = H - h;
         box(0, top, W, H + DP(24), DP(24), C_SURF, 255);
         hit_add(0, top, W, H, H_NONE, 0, 0);
         text(pad + inset_side, top + DP(20), sheet_title, 1, 20, C_TEXT, W - 2 * pad);
         for (i = 0; i < 5; i++) text(pad + inset_side, top + hdr + DP(4) + i * DP(22), lines[i], 0, 15, C_DIM, W - 2 * pad);
+        {   /* the sound check, copied to send */
+            int by = top + hdr + DP(4) + 5 * DP(22) + DP(8), bx = pad + inset_side;
+            const char *bt = "Copy the sound check";
+            int bw = textw(bt, 1, 15) + DP(28);
+            box(bx, by, bx + bw, by + DP(40), DP(20), C_ACCF, 255);
+            text(bx + DP(14), by + DP(11), bt, 1, 15, C_TEXT, 0);
+            hit_add(bx, by, bx + bw, by + DP(40), H_SNDCHECK, 0, 0);
+        }
         return;
     }
     h = hdr + n * rowh + pad + inset_bot;
@@ -5064,6 +5072,13 @@ static void tap(const struct Hit *h, int x, int y)
     case H_SKINROW: sheet_open(SH_SKIN, 0); break;
     case H_URLROW: text_entry(TE_URL, "Stream address (http:// or https://)"); break;
     case H_ABOUTROW: sheet_open(SH_ABOUT, 0); break;
+    case H_SNDCHECK: {
+        static char rep[2400];
+        player_sound_report(rep, sizeof(rep));
+        SDL_SetClipboardText(rep);
+        set_note("The sound check is copied: paste it in a message");
+        break;
+    }
     case H_SHEETROW: sheet_act(sitems[h->arg].act); break;
     case H_SHEETBG: sheet = SH_NONE; break;
     case H_TE_OK: text_done(1); break;
@@ -5489,6 +5504,11 @@ int main(int argc, char **argv)
                 render_frame();
             }
         }
+    }
+    if (getenv("AW_SNDCHECK")) {    /* (previews: the sound check printed) */
+        static char rep[2400];
+        player_sound_report(rep, sizeof(rep));
+        fputs(rep, stderr);
     }
     prefs_save();
     if (prog_dirty) prog_save();

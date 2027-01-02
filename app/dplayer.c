@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include "aw.h"
 #include "mad.h"
 
@@ -141,7 +142,7 @@ static unsigned long dev_buf;       /* frames in the device's own buffer */
 #define FADE 384                    /* frames: 8 ms at 48 kHz */
 static short aq[AQ * 2];
 static unsigned long aq_r, aq_n;    /* read position, frames queued */
-static int cb_ramp = FADE;          /* the callback's fade in after a pause: FADE = none */
+static int cb_ramp = 1440;          /* the callback's fade in after a pause: FADE = none */
 static long cb_left = -1;           /* pausing: frames still to play, then hold (-1: play on) */
 static int dev_paused = 1;
 /* Ran dry (a song's start, or the decoder fell behind): silence until a
@@ -149,26 +150,98 @@ static int dev_paused = 1;
    that starts before it's buffered, and stops and starts on every
    hiccup, is the buzz and the pops; this is a clean start instead. */
 static int cb_dry = 1;
-static volatile int cb_go;          /* the decoder: all there is is queued (the end), play it */
+static volatile int cb_go;
+/* after a clear: the faded end left to play, then dry, whatever comes
+   next (the next song, or the place sought) waits to be well buffered and
+   comes in with the fade: without this it went straight on after the
+   fade, barely buffered, and on a phone that is slow to open the next file
+   it ran out a moment later: cut off, a click */
+static unsigned long cb_tail;          /* the decoder: all there is is queued (the end), play it */
 static unsigned long cb_refill;     /* frames to have before going on (set with the device) */
+
+/* ---- the sound check: what the app itself sends out, watched for clicks
+   (a sudden jump against the sound around it), running dry and the
+   device not asking in time; Settings > About copies it as a report */
+#define CK_EV 24
+static struct { unsigned long ms; long jump, level; char kind; int song; } ck_ev[CK_EV];
+static int ck_n, ck_songs, ck_dry_mid, ck_cbs, ck_len;
+static volatile int ck_mark;        /* a clear or a start: watch the next third of a second */
+static long ck_p1[2], ck_p2[2], ck_avg;
+static unsigned long ck_since = ~0UL;
+static Uint32 ck_last, ck_maxgap, ck_late;
+
+static void ck_add(char kind, long jump, long level)
+{
+    int k = ck_n < CK_EV ? ck_n : CK_EV - 1;
+    if (ck_n >= CK_EV) memmove(&ck_ev[0], &ck_ev[1], sizeof(ck_ev[0]) * (CK_EV - 1));
+    ck_ev[k].ms = dev_rate ? (unsigned long)((unsigned long long)ck_since * 1000 / dev_rate) : 0;
+    ck_ev[k].jump = jump;
+    ck_ev[k].level = level;
+    ck_ev[k].kind = kind;
+    ck_ev[k].song = ck_songs;
+    ck_n++;
+}
+
+/* fade in after running dry: a smooth (cosine) curve over 30 ms */
+#define FIN 1440
+static short fin_tab[FIN];
 
 static void SDLCALL audio_cb(void *ud, Uint8 *out, int len)
 {
     short *o = (short *)out;
     int n = len / 4, i;
     (void)ud;
-    if (cb_dry && aq_n && (aq_n >= cb_refill || cb_go)) { cb_dry = 0; cb_ramp = 0; }
+    Uint32 now = SDL_GetTicks();
+    int c;
+    ck_cbs++;
+    ck_len = n;
+    if (ck_last) {
+        Uint32 gap = now - ck_last, want = dev_rate ? (Uint32)(n * 1000UL / dev_rate) : 20;
+        if (gap > ck_maxgap) ck_maxgap = gap;
+        if (gap > want * 2 + 10 && !cb_dry) ck_late++;
+    }
+    ck_last = now;
+    if (ck_mark) { ck_mark = 0; ck_since = 0; }
+    if (cb_dry && aq_n && (aq_n >= cb_refill || cb_go)) { cb_dry = 0; cb_ramp = 0; ck_since = 0; ck_songs++; }
     for (i = 0; i < n; i++) {
         if (aq_n && cb_left != 0 && !cb_dry) {
             short a = aq[aq_r * 2], b = aq[aq_r * 2 + 1];
-            if (cb_ramp < FADE) { a = (short)(a * cb_ramp / FADE); b = (short)(b * cb_ramp / FADE); cb_ramp++; }
+            if (cb_ramp < FIN) { a = (short)(a * fin_tab[cb_ramp] / 32767); b = (short)(b * fin_tab[cb_ramp] / 32767); cb_ramp++; }
             o[i * 2] = a; o[i * 2 + 1] = b;
             aq_r = (aq_r + 1) & (AQ - 1);
             aq_n--;
             if (cb_left > 0) cb_left--;
-            if (!aq_n && cb_left != 0) { cb_dry = 1; cb_go = 0; }     /* (the last one): dry from here */
+            if (cb_tail && !--cb_tail) { cb_dry = 1; cb_go = 0; }
+            else if (!aq_n && cb_left != 0) {                /* (the last one): dry from here */
+                long lv = a < 0 ? -a : a;
+                if (!cb_go && lv > 600) { ck_dry_mid++; ck_add('D', 0, lv); }   /* ran out mid-sound */
+                cb_dry = 1; cb_go = 0;
+            }
         } else o[i * 2] = o[i * 2 + 1] = 0;
+        for (c = 0; c < 2; c++) {
+            long v = o[i * 2 + c], d2 = v - 2 * ck_p1[c] + ck_p2[c];
+            if (d2 < 0) d2 = -d2;
+            if (ck_since < dev_rate / 3 && d2 > ck_avg * 8 + 2500) ck_add('J', d2, ck_avg);
+            if (c == 0) ck_avg += (d2 - ck_avg) / 48;
+            ck_p2[c] = ck_p1[c]; ck_p1[c] = v;
+        }
+        if (ck_since != ~0UL) ck_since++;
     }
+}
+
+void player_sound_report(char *buf, size_t size)
+{
+    size_t u;
+    int i, k = ck_n < CK_EV ? ck_n : CK_EV;
+    SDL_LockAudioDevice(dev);
+    u = (size_t)snprintf(buf, size, "AmiWave sound check (%s)\nOut: %s, %lu Hz, %d frames a call, %d calls\n"
+                         "Starts: %d. Ran dry mid-sound: %d. Late calls: %lu (longest wait %lu ms)\n%s\n",
+                         AW_VERSION, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none",
+                         dev_rate, ck_len, ck_cbs, ck_songs, ck_dry_mid, (unsigned long)ck_late, (unsigned long)ck_maxgap,
+                         ck_n ? "Found (kind, start no., ms after it, size, level around):" : "No jumps found in what the app sends out.");
+    for (i = 0; i < k && u < size; i++)
+        u += (size_t)snprintf(buf + u, size - u, "%c #%d %lu ms %ld %ld\n", ck_ev[i].kind, ck_ev[i].song, ck_ev[i].ms, ck_ev[i].jump, ck_ev[i].level);
+    SDL_UnlockAudioDevice(dev);
 }
 
 static void aq_put_raw(const short *pcm, unsigned long n)
@@ -208,12 +281,15 @@ static void aq_clear(void)
     cb_left = -1;
     for (i = 0; i < k; i++) {
         unsigned long p = (aq_r + i) & (AQ - 1);
-        long g = (long)((k - i) * (k - i) * 4096 / (k * k));   /* a curve down to 0 */
+        long g = (long)((unsigned long long)(k - i) * (k - i) * 4096 / ((unsigned long long)k * k));   /* a curve down to 0 */
         aq[p * 2] = (short)(aq[p * 2] * g / 4096);
         aq[p * 2 + 1] = (short)(aq[p * 2 + 1] * g / 4096);
     }
     aq_n = k;
     cb_go = k > 0;                  /* (the faded end plays, then dry for the next) */
+    cb_tail = k;
+    if (!k) { cb_dry = 1; cb_go = 0; }
+    ck_mark = 1;
     SDL_UnlockAudioDevice(dev);
     if (conv) SDL_AudioStreamClear(conv);
 }
@@ -274,8 +350,12 @@ static int open_audio(unsigned long rate)
         cb_refill = dev_rate / 4;           /* a quarter second in the queue before sound */
         cb_dry = 1;
         dev_paused = 1;
-        cb_ramp = FADE;
+        cb_ramp = FIN;
         cb_left = -1;
+        {
+            int j;
+            for (j = 0; j < FIN; j++) fin_tab[j] = (short)(32767 * (0.5 - 0.5 * cos(3.14159265358979 * j / FIN)));
+        }
         src_rate = 0;
         if (!paused) { SDL_PauseAudioDevice(dev, 0); dev_paused = 0; }
     }

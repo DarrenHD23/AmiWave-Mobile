@@ -112,6 +112,7 @@ void player_eq(int on, const signed char *bands, int pre);
 void player_get(struct DPlayerState *st);
 /* the 256 mono samples playing now; returns 0 when nothing plays */
 int  player_vis(short *out256);
+void player_sound_report(char *buf, size_t size);   /* the sound check, as text */
 void player_out_latency(long ms);   /* after the device buffer, before it is heard */
 
 /* ---- radio-browser.info (dradio.c) ------------------------------------- */
