@@ -2495,6 +2495,33 @@ static int textw(const char *s, int bold, int dp)
     return f && s ? rf_width(f, s) : 0;
 }
 
+/* a title: too long for its room, it moves along (Settings > Move long
+   titles): a rest at the start, then it slides through and comes round
+   again; off, it's cut with dots */
+static void text_move(int x, int y, const char *s, int bold, int dp, rgb_t c, int maxw)
+{
+    int tw = textw(s, bold, dp);
+    if (!app.title_move || tw <= maxw || maxw <= 0) { text(x, y, s, bold, dp, c, maxw); return; }
+    {
+        int gap = DP(48), loop = tw + gap;
+        Uint32 speed = (Uint32)DP(36);                  /* per second */
+        Uint32 rest = 2000, run = (Uint32)loop * 1000 / (speed ? speed : 1);
+        static char seen[AW_STR];
+        static Uint32 since;
+        Uint32 t;
+        if (strncmp(seen, s, sizeof(seen) - 1)) { aw_strlcpy(seen, s, sizeof(seen)); since = SDL_GetTicks(); }
+        t = (SDL_GetTicks() - since) % (rest + run);        /* from its start when the title changes */
+        int off = t < rest ? 0 : (int)((t - rest) * speed / 1000);
+        int ox0 = R.cx0, oy0 = R.cy0, ox1 = R.cx1, oy1 = R.cy1;
+        if (R.cx0 < x) R.cx0 = x;
+        if (!R.cx1 || R.cx1 > x + maxw) R.cx1 = x + maxw;
+        if (!R.cy1) { R.cy0 = 0; R.cy1 = H; }
+        text(x - off, y, s, bold, dp, c, tw + DP(8));
+        if (off > tw + gap - maxw) text(x - off + loop, y, s, bold, dp, c, tw + DP(8));
+        R.cx0 = ox0; R.cy0 = oy0; R.cx1 = ox1; R.cy1 = oy1;
+    }
+}
+
 /* centred in the box x0..x1, vertically on cy */
 static void text_c(int x0, int x1, int cy, const char *s, int bold, int dp, rgb_t c)
 {
@@ -3600,7 +3627,7 @@ static void draw_player_info(int x0, int x1, int *y)
     char c1[32], c2[32];
     int cx = x0;
     now_texts(&title, &artist);
-    text(x0, *y, title, 1, 24, C_TEXT, x1 - x0);
+    text_move(x0, *y, title, 1, 24, C_TEXT, x1 - x0);
     *y += DP(32);
     text(x0, *y, artist, 0, 15, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0);
     *y += DP(26);
@@ -4001,7 +4028,7 @@ static void draw_player(void)
             else {      /* short: the title and artist, no chips */
                 const char *title, *artist;
                 now_texts(&title, &artist);
-                text(x0, ry, title, 1, 20, C_TEXT, x1 - x0 - DP(90));
+                text_move(x0, ry, title, 1, 20, C_TEXT, x1 - x0 - DP(90));
                 text(x0, ry + DP(28), artist, 0, 14, ps.state == PS_ERROR ? RGB(0xFF, 0x8C, 0x8C) : (app.light ? C_DIM : RGB(0xB9, 0xB4, 0xD0)), x1 - x0);
             }
             draw_seek(x0, x1, &seek_y);
@@ -4549,7 +4576,7 @@ static void draw_music(void)
         box(px0, my0, px1, my1, DP(16), C_SURF2, 255);
         if (art_img) draw_art(px0 + DP(10), my0 + DP(10), DP(44), DP(8));
         else draw_vis(0, px0 + DP(10), my0 + DP(10), DP(44), DP(44));
-        text(px0 + DP(64), my0 + DP(12), title, 1, 15, C_TEXT, px1 - px0 - DP(130));
+        text_move(px0 + DP(64), my0 + DP(12), title, 1, 15, C_TEXT, px1 - px0 - DP(130));
         fmt_time(e, ps.elapsed_ms);
         if (ps.duration_ms && !ps.stream) { fmt_time(d, ps.duration_ms); snprintf(tm, sizeof(tm), "%s / %s", e, d); }
         else snprintf(tm, sizeof(tm), "%s", ps.state == PS_STOPPED ? "Stopped" : e);
