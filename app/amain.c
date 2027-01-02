@@ -118,7 +118,7 @@ static struct {
     int eq_on, eq_p;
     signed char eq_band[10];
     int eq_pre;
-    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list, radio_list, rgenre, light;
+    int cur, keep_on, metal, show_art, art_online, wbest, ep_old, pod_list, radio_list, rgenre, light, vis_ofs;
     char plname[64];            /* the saved playlist loaded (or saved) last */
     int x, y, w, h;
     int lx, ly, lw, lh;         /* the list window */
@@ -258,10 +258,10 @@ static void prefs_save(void)
     snprintf(buf, sizeof(buf),
              "theme=%d\nmode=%d\nvisoff=%d\nvolume=%d\nshuffle=%d\nrepeat=%d\ntitlemove=%d\n"
              "skin=%s\nskinhalf=%d\nskineq=%d\nskinpl=%d\nskinsmooth=%d\neqon=%d\neqp=%d\neqpre=%d\n"
-             "light=%d\nradiolist=%d\nrgenre=%d\npodlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
+             "visofs=%d\nlight=%d\nradiolist=%d\nrgenre=%d\npodlist=%d\ngenre=%d\nepold=%d\ncur=%d\nkeepon=%d\nmetal=%d\nshowart=%d\nartonline=%d\nwbest=%d\nplname=%s\nwin=%d %d %d %d\nlistwin=%d %d %d %d\neq=",
              app.theme, app.mode, app.visoff, app.volume, app.shuffle, app.repeat, app.title_move,
              app.skin, app.skin_half, app.skin_eq, app.skin_pl, app.skin_smooth, app.eq_on, app.eq_p, app.eq_pre,
-             app.light, app.radio_list, app.rgenre, app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
+             app.vis_ofs, app.light, app.radio_list, app.rgenre, app.pod_list, disc_genre_i, app.ep_old, app.cur, app.keep_on, app.metal, app.show_art, app.art_online, app.wbest, app.plname, app.x, app.y, app.w, app.h, app.lx, app.ly, app.lw, app.lh);
     for (i = 0; i < 10; i++) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), "%d%s", app.eq_band[i], i < 9 ? " " : "\n");
     SDL_RWwrite(f, buf, 1, strlen(buf));
     SDL_RWclose(f);
@@ -306,6 +306,7 @@ static void prefs_load(void)
             else if (!strcmp(p, "podlist")) app.pod_list = atoi(v);
             else if (!strcmp(p, "radiolist")) app.radio_list = atoi(v);
             else if (!strcmp(p, "light")) app.light = atoi(v);
+            else if (!strcmp(p, "visofs")) app.vis_ofs = atoi(v);
             else if (!strcmp(p, "rgenre")) app.rgenre = atoi(v);
             else if (!strcmp(p, "showart")) app.show_art = atoi(v);
             else if (!strcmp(p, "artonline")) app.art_online = atoi(v);
@@ -2778,7 +2779,7 @@ static void icon(int kind, int cx, int cy, int s, rgb_t c)
 
 enum {
     H_NONE, H_TAB, H_PLAY, H_PREV, H_NEXT, H_SHUF, H_REP, H_FAV, H_SEEK, H_VOL, H_VIS, H_ARTTOG, H_SKIPB, H_SKIPF,
-    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_LIGHT, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
+    H_SEG, H_ADD, H_SEARCH, H_ROW, H_ROWMORE, H_ROWSTAR, H_PODBACK, H_PODSTAR, H_EPSEARCH, H_PLACT, H_VISROW, H_VISDONE, H_PICKACT, H_SELECT, H_CTXEP, H_PLROW, H_EPSORT, H_DLEP, H_DLSP, H_GRIP, H_GENRE, H_DISCRETRY, H_SPSTAR, H_PODVIEW, H_RGENRE, H_LIGHT, H_VISOFS, H_TICK, H_PLLINE, H_MINI, H_MINIPLAY, H_VISCARD,
     H_THEME, H_EQON, H_EQP, H_EQBAND, H_TOGGLE, H_SKINROW, H_ABOUTROW, H_URLROW,
     H_SHEETROW, H_SHEETBG, H_SKIN, H_TE_OK, H_TE_CANCEL, H_SCROLL, H_RECENT, H_RECENT_CLEAR
 };
@@ -4687,13 +4688,30 @@ static void draw_settings(void)
     y += 6 * DP(50) + DP(20);
 
     /* more */
-    box(x0, y, x1, y + 4 * DP(50) + DP(14), DP(16), C_SURF, 255);
+    box(x0, y, x1, y + 5 * DP(50) + DP(18), DP(16), C_SURF, 255);
     text(x0 + in, y + DP(19), "Visualisers", 0, 16, C_TEXT, 0);
     text(x1 - in - DP(16) - textw(style_name(app.mode), 0, 15), y + DP(20), style_name(app.mode), 0, 15, C_DIM, 0);
     icon(IC_CHEV, x1 - in - DP(6), y + DP(29), DP(14), C_DIM);
     box(x0 + in, y + DP(54) - 1, x1 - in, y + DP(54), 0, C_LINE, 255);
     hit_add(x0, y, x1, y + DP(54), H_VISROW, 0, 0);
     y += DP(54);
+    {   /* the pictures' timing: a nudge on top of what the phone reports */
+        char v[48];
+        int bw = DP(44), k;
+        if (!app.vis_ofs) aw_strlcpy(v, "In time", sizeof(v));
+        else snprintf(v, sizeof(v), "%d ms %s", app.vis_ofs < 0 ? -app.vis_ofs : app.vis_ofs, app.vis_ofs < 0 ? "earlier" : "later");
+        text(x0 + in, y + DP(6), "Visualiser timing", 0, 16, C_TEXT, 0);
+        text(x0 + in, y + DP(28), v, 0, 13, C_DIM, 0);
+        for (k = 0; k < 2; k++) {       /* - earlier, + later */
+            int bx1 = x1 - in - (1 - k) * (bw + DP(8)), bx0 = bx1 - bw;
+            button_box(bx0, y + DP(8), bx1, y + DP(44), DP(18), C_SURF2, C_ACC, 46);
+            if (k) text_c(bx0, bx1, y + DP(26), "+", 1, 20, app.metal ? METAL_INK : C_TEXT);
+            if (!k) box(bx0 + bw / 2 - DP(7), y + DP(25), bx0 + bw / 2 + DP(7), y + DP(28), DP(1), app.metal ? METAL_INK : C_TEXT, 255);
+            hit_add(bx0, y + DP(2), bx1, y + DP(50), H_VISOFS, k ? 20 : -20, 0);
+        }
+        box(x0 + in, y + DP(54) - 1, x1 - in, y + DP(54), 0, C_LINE, 255);
+        y += DP(54);
+    }
     {
         char skn[96];
         long l = (long)strlen(app.skin);
@@ -5011,6 +5029,12 @@ static void tap(const struct Hit *h, int x, int y)
     case H_VISCARD: set_style(h->arg); break;
     case H_THEME: app.theme = h->arg; set_colours(); break;
     case H_LIGHT: app.light = h->arg; set_colours(); prefs_save(); break;
+    case H_VISOFS:      /* +: the pictures later, -: earlier */
+        app.vis_ofs += h->arg;
+        if (app.vis_ofs > 500) app.vis_ofs = 500;
+        if (app.vis_ofs < -300) app.vis_ofs = -300;
+        prefs_save();
+        break;
     case H_EQON: app.eq_on = !app.eq_on; eq_send(); break;
     case H_EQP:
         app.eq_p = h->arg;
@@ -5423,6 +5447,18 @@ int main(int argc, char **argv)
             title_update();
             prog_tick();
             art_poll();             /* (in the background too: the notification's cover) */
+            {   /* the pictures in time with what's heard: the output's own delay, and the nudge */
+                static unsigned long last;
+                static int sys = 0;
+                if (!last || SDL_GetTicks() - last > 3000) {
+                    last = SDL_GetTicks() | 1;
+#ifdef __ANDROID__
+                    sys = aw_android_out_latency();
+                    if (sys < 0) sys = 60;
+#endif
+                }
+                player_out_latency(sys + app.vis_ofs);
+            }
 #ifdef __ANDROID__
             media_sync();
 #endif

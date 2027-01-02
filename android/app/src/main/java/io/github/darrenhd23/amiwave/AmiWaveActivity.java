@@ -87,6 +87,24 @@ public class AmiWaveActivity extends SDLActivity {
     public static void mediaArt(int[] px, int size) { AwMedia.setArt(px, size); }
     public static long mediaPoll() { return AwMedia.poll(); }
 
+    /* how long after AmiWave's buffer the sound is heard (Android's mixer,
+       the headphones; Bluetooth adds most), in ms: -1 not known */
+    public static int outputLatencyMs() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) SDL.getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
+            java.lang.reflect.Method m = android.media.AudioManager.class.getMethod("getOutputLatency", int.class);
+            Object r = m.invoke(am, android.media.AudioManager.STREAM_MUSIC);
+            int ms = r instanceof Integer ? (Integer) r : -1;
+            if (ms >= 0 && ms < 2000) return ms;
+        } catch (Throwable e) { }
+        try {       /* not allowed: a guess from where the sound goes */
+            android.media.AudioManager am = (android.media.AudioManager) SDL.getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
+            if (am.isBluetoothA2dpOn()) return 200;
+            return 60;
+        } catch (Throwable e) { }
+        return -1;
+    }
+
     /* the back button on the player: leave the app playing in the background */
     public static void goBack() {
         final Context c = SDL.getContext();

@@ -84,7 +84,7 @@ int   aw_http_download(const char *url, const char *path, volatile int *progress
 
 enum { PS_STOPPED, PS_CONNECTING, PS_BUFFERING, PS_PLAYING, PS_PAUSED, PS_ERROR };
 
-#define VIS_RING 16384          /* recent mono samples for the visualiser */
+#define VIS_RING 131072         /* recent mono samples for the visualiser (more than the queue and the output delay: ~3 s) */
 
 struct DPlayerState {
     int   state;
@@ -112,6 +112,7 @@ void player_eq(int on, const signed char *bands, int pre);
 void player_get(struct DPlayerState *st);
 /* the 256 mono samples playing now; returns 0 when nothing plays */
 int  player_vis(short *out256);
+void player_out_latency(long ms);   /* after the device buffer, before it is heard */
 
 /* ---- radio-browser.info (dradio.c) ------------------------------------- */
 
@@ -163,6 +164,7 @@ void aw_android_bar_colors(unsigned nav, unsigned status);
 void aw_android_media_update(const char *title, const char *artist, int state, long dur_ms, long pos_ms);
 void aw_android_media_art(const uint32_t *px, int size);
 long long aw_android_media_poll(void);
+int  aw_android_out_latency(void);    /* ms after our buffer before it is heard; -1 not known */
 void aw_crash_install(const char *dir);     /* a crash writes crash.txt there */
 int aw_android_list_audio(void (*add)(const char *uri, const char *name));
 SDL_RWops *aw_android_open(const char *uri);

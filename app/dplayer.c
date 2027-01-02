@@ -144,20 +144,29 @@ static unsigned long aq_r, aq_n;    /* read position, frames queued */
 static int cb_ramp = FADE;          /* the callback's fade in after a pause: FADE = none */
 static long cb_left = -1;           /* pausing: frames still to play, then hold (-1: play on) */
 static int dev_paused = 1;
+/* Ran dry (a song's start, or the decoder fell behind): silence until a
+   good part of a second is queued again, then in with a fade. A song
+   that starts before it's buffered, and stops and starts on every
+   hiccup, is the buzz and the pops; this is a clean start instead. */
+static int cb_dry = 1;
+static volatile int cb_go;          /* the decoder: all there is is queued (the end), play it */
+static unsigned long cb_refill;     /* frames to have before going on (set with the device) */
 
 static void SDLCALL audio_cb(void *ud, Uint8 *out, int len)
 {
     short *o = (short *)out;
     int n = len / 4, i;
     (void)ud;
+    if (cb_dry && aq_n && (aq_n >= cb_refill || cb_go)) { cb_dry = 0; cb_ramp = 0; }
     for (i = 0; i < n; i++) {
-        if (aq_n && cb_left != 0) {
+        if (aq_n && cb_left != 0 && !cb_dry) {
             short a = aq[aq_r * 2], b = aq[aq_r * 2 + 1];
             if (cb_ramp < FADE) { a = (short)(a * cb_ramp / FADE); b = (short)(b * cb_ramp / FADE); cb_ramp++; }
             o[i * 2] = a; o[i * 2 + 1] = b;
             aq_r = (aq_r + 1) & (AQ - 1);
             aq_n--;
             if (cb_left > 0) cb_left--;
+            if (!aq_n && cb_left != 0) { cb_dry = 1; cb_go = 0; }     /* (the last one): dry from here */
         } else o[i * 2] = o[i * 2 + 1] = 0;
     }
 }
@@ -194,16 +203,17 @@ static void aq_clear(void)
     unsigned long i, k;
     if (!dev) { aq_n = 0; return; }
     SDL_LockAudioDevice(dev);
-    k = aq_n < FADE ? aq_n : FADE;
-    if (cb_left == 0) k = 0;                        /* paused, held: already silent */
+    k = aq_n < FADE * 5 ? aq_n : FADE * 5;          /* 40 ms: a soft end, not a tick */
+    if (cb_left == 0 || cb_dry) k = 0;              /* paused or dry: already silent */
     cb_left = -1;
     for (i = 0; i < k; i++) {
         unsigned long p = (aq_r + i) & (AQ - 1);
-        int g = (int)(FADE - FADE * i / k);         /* down to 0 over what is left */
-        aq[p * 2] = (short)(aq[p * 2] * g / FADE);
-        aq[p * 2 + 1] = (short)(aq[p * 2 + 1] * g / FADE);
+        long g = (long)((k - i) * (k - i) * 4096 / (k * k));   /* a curve down to 0 */
+        aq[p * 2] = (short)(aq[p * 2] * g / 4096);
+        aq[p * 2 + 1] = (short)(aq[p * 2 + 1] * g / 4096);
     }
     aq_n = k;
+    cb_go = k > 0;                  /* (the faded end plays, then dry for the next) */
     SDL_UnlockAudioDevice(dev);
     if (conv) SDL_AudioStreamClear(conv);
 }
@@ -261,6 +271,8 @@ static int open_audio(unsigned long rate)
         aq_n = 0;
         dev_buf = have.samples;
         dev_rate = (unsigned long)have.freq;
+        cb_refill = dev_rate / 4;           /* a quarter second in the queue before sound */
+        cb_dry = 1;
         dev_paused = 1;
         cb_ramp = FADE;
         cb_left = -1;
@@ -412,7 +424,7 @@ static int play_aac(const char *url)
         }
         if (n < 0) { set_state(PS_ERROR, started ? "The sound broke off" : "Can't play this file"); result = -1; break; }
         if (n == 0) {           /* the end: let the queue play out */
-            while (queued_frames() > 0 && !pending()) SDL_Delay(20);
+            while (queued_frames() > 0 && !pending()) { cb_go = 1; SDL_Delay(20); }
             result = pending() ? 0 : 1;
             break;
         }
@@ -534,7 +546,7 @@ static int play_one(const char *url)
             long got;
             if (eof) {
                 /* all decoded: let the queue play out */
-                while (queued_frames() > 0 && !pending()) SDL_Delay(20);
+                while (queued_frames() > 0 && !pending()) { cb_go = 1; SDL_Delay(20); }
                 result = pending() ? 0 : 1;
                 break;
             }
@@ -785,14 +797,23 @@ void player_get(struct DPlayerState *out)
     SDL_UnlockMutex(lk);
 }
 
+/* what comes after the device's buffer before it's heard (the phone's own
+   mixing, Bluetooth), in ms: set by the app (Android asks the system), plus
+   the person's own nudge; negative: the pictures later still */
+static volatile long out_lat_ms;
+void player_out_latency(long ms) { out_lat_ms = ms; }
+
 int player_vis(short *out)
 {
-    unsigned long end, q;
+    unsigned long end, q, r = src_rate ? src_rate : 44100;
+    long lat;
     int i;
     SDL_LockMutex(lk);
     /* what is being heard now: behind what was decoded by what is still
-       queued and by the device's own buffer */
-    q = queued_frames() + dev_buf;
+       queued, by the device's own buffer and by what comes after it */
+    lat = (long)((unsigned long long)dev_buf * r / (dev_rate ? dev_rate : r)) + out_lat_ms * (long)r / 1000;
+    if (cb_dry) lat = 0;            /* (held: nothing of the queue is heard yet) */
+    q = queued_frames() + (lat > 0 ? (unsigned long)lat : 0);
     end = vis_written > q ? vis_written - q : 0;
     if (st.state != PS_PLAYING || end < 256) {
         SDL_UnlockMutex(lk);

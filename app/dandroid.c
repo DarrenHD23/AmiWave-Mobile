@@ -102,6 +102,23 @@ void aw_android_media_art(const uint32_t *px, int size)
     (*env)->DeleteLocalRef(env, act);
 }
 
+/* Android's output delay after AmiWave's buffer, in ms (-1: not known) */
+int aw_android_out_latency(void)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act;
+    jclass c = act_class(env, &act);
+    jmethodID m;
+    int r = -1;
+    if (!c) return -1;
+    m = (*env)->GetStaticMethodID(env, c, "outputLatencyMs", "()I");
+    if (m) r = (int)(*env)->CallStaticIntMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); r = -1; }
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+    return r;
+}
+
 /* a button pressed there: cmd | arg << 8 (0: none) */
 long long aw_android_media_poll(void)
 {
