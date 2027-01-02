@@ -3050,13 +3050,16 @@ static void draw_sheet(void)
     box(0, 0, W, H, 0, 0, 150);                                 /* the dimmed screen */
     hit_add(0, 0, W, H, H_SHEETBG, 0, 0);
     if (sheet == SH_ABOUT) {
-        static const char *const lines[] = {
+        static char snd[64];
+        static const char *lines[] = {
             "Internet radio and MP3 player, from the Amiga.",
             "MP3 decoding: libmad. Radio directory:",
             "radio-browser.info. Winamp 2.x skins.",
             "",
             "github.com/DarrenHD23/AmiWave-Mobile",
         };
+        snprintf(snd, sizeof(snd), "Sound out: %s", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
+        lines[3] = snd;
         h = hdr + DP(22) * 5 + pad * 2 + inset_bot;
         top = H - h;
         box(0, top, W, H + DP(24), DP(24), C_SURF, 255);
@@ -4866,6 +4869,13 @@ static void media_sync(void)
     long long c;
     unsigned long now = SDL_GetTicks();
     if (app.cur < 0 && state != 0) state = 0;
+    {   /* between two songs (a moment stopped): keep the notification as it is */
+        static unsigned long stopped_at;
+        if (state == 0 && last_state > 0) {
+            if (!stopped_at) stopped_at = now | 1;
+            if (now - stopped_at < 3000) state = last_state == 1 ? 3 : last_state;
+        } else stopped_at = 0;
+    }
     now_texts(&title, &artist);
     expect = last_pos + (last_state == 1 ? (long)(now - last_t_ms) : 0);
     if (art_img != last_art) {      /* the cover first, so the update shows it */
@@ -5263,6 +5273,13 @@ int main(int argc, char **argv)
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");            /* iOS: plays with the switch on silent */
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+#ifdef __ANDROID__
+    /* the sound through OpenSL ES, native: SDL's default on Android writes
+       it through Java (AudioTrack), where any pause of Java (its memory
+       clean-ups, as when a cover is handed to the notification at a new
+       song) starves the sound for a moment: a click */
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, "openslES,android");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return 1;
